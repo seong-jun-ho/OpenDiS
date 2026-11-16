@@ -1,0 +1,95 @@
+Analysis initiated from SIMULIA established products
+Abaqus JOB test_eig_fem_elastic_VUMAT_control
+Abaqus 2024
+USING MEMORY DOUG-LEA ALLOCATOR
+Abaqus License Manager checked out the following licenses:
+Abaqus/Explicit checked out 5 tokens from Flexnet server 147.46.38.198.
+<252 out of 579 licenses remain available>.
+Abaqus Warning: Your Abaqus license will expire in 17 days.
+Begin Compiling Double Precision Abaqus/Explicit User Subroutines
+Mon 16 Nov 2026 01:23:18 PM KST
+Intel(R) Fortran Intel(R) 64 Compiler Classic for applications running on Intel(R) 64, Version 2021.9.0 Build 20230302_000000
+Copyright (C) 1985-2023 Intel Corporation.  All rights reserved.
+
+ Intel(R) Fortran 2021.9.0-1497
+test_eig_fem_elastic_VUMAT_control.for(2): remark #15009: vumat_ has been targeted for automatic cpu dispatch
+End Compiling Double Precision Abaqus/Explicit User Subroutines
+Begin Linking Double Precision Abaqus/Explicit User Subroutines
+Intel(R) Fortran Intel(R) 64 Compiler Classic for applications running on Intel(R) 64, Version 2021.9.0 Build 20230302_000000
+Copyright (C) 1985-2023 Intel Corporation.  All rights reserved.
+
+GNU ld version 2.37-37.fc36
+End Linking Double Precision Abaqus/Explicit User Subroutines
+Mon 16 Nov 2026 01:23:20 PM KST
+Begin Analysis Input File Processor
+Mon 16 Nov 2026 01:23:20 PM KST
+Run pre
+Mon 16 Nov 2026 01:23:21 PM KST
+End Analysis Input File Processor
+Begin Abaqus/Explicit Packager
+Mon 16 Nov 2026 01:23:21 PM KST
+PAC_NUM_THREADS VALUE: 1
+Run package_dp
+Mon 16 Nov 2026 01:23:22 PM KST
+End Abaqus/Explicit Packager
+Begin Abaqus/Explicit Analysis
+Mon 16 Nov 2026 01:23:22 PM KST
+Run explicit_dp
+ EndInc: kInc=           1  StepTime=  1.000000000000000E-006  dt=
+  1.000000000000000E-006
+ [EndStep] kInc = 1. write ABAQUS_PAUSE.flag only
+ VEXTXERNALDB deleted empty file: ABAQUS_running
+ VEXTERNALDB made empty file: ABAQUS_pause
+ Checking for file: ABAQUS_pause
+ ABAQUS_pause.flag exists
+ Checking for file: ABAQUS_pause
+ ABAQUS_pause.flag NOT exists, keep calculation
+ EndInc: kInc=           2  StepTime=  2.000000000000000E-006  dt=
+  1.000000000000000E-006
+ [EndStep] kInc =            2 
+ . write ABAQUS_PAUSE.flag and ABAQUS_stress_ready.flag
+ VEXTERNALDB deleted empty file: ABAQUS_running
+ VEXTERNALDB made empty file: ABAQUS_pause
+ VEXTERNALDB made empty file: ABAQUS_stress_ready
+ Checking for file: ABAQUS_pause
+ ABAQUS_pause.flag exists
+ Checking for file: ABAQUS_pause
+ ABAQUS_pause.flag NOT exists, keep calculation
+ EndInc: kInc=           3  StepTime=  3.000000000000000E-006  dt=
+  1.000000000000000E-006
+ [EndStep] kInc =            3 
+ . write ABAQUS_PAUSE.flag and ABAQUS_stress_ready.flag
+ VEXTERNALDB deleted empty file: ABAQUS_running
+ VEXTERNALDB made empty file: ABAQUS_pause
+ VEXTERNALDB made empty file: ABAQUS_stress_ready
+ Checking for file: ABAQUS_pause
+ ABAQUS_pause.flag exists
+ Checking for file: ABAQUS_pause
+ ABAQUS_pause.flag NOT exists, keep calculation
+ EndInc: kInc=           4  StepTime=  4.000000000000000E-006  dt=
+  1.000000000000000E-006
+ [EndStep] kInc =            4 
+ . write ABAQUS_PAUSE.flag and ABAQUS_stress_ready.flag
+ VEXTERNALDB deleted empty file: ABAQUS_running
+ VEXTERNALDB made empty file: ABAQUS_pause
+ VEXTERNALDB made empty file: ABAQUS_stress_ready
+ Checking for file: ABAQUS_pause
+ ABAQUS_pause.flag exists
+ Checking for file: ABAQUS_pause
+ ABAQUS_pause.flag NOT exists, keep calculation
+ EndInc: kInc=           5  StepTime=  5.000000000000000E-006  dt=
+  1.000000000000000E-006
+ [EndStep] kInc =            5 
+ . write ABAQUS_PAUSE.flag and ABAQUS_stress_ready.flag
+ VEXTERNALDB deleted empty file: ABAQUS_running
+ VEXTERNALDB made empty file: ABAQUS_pause
+ VEXTERNALDB made empty file: ABAQUS_stress_ready
+ Checking for file: ABAQUS_pause
+ ABAQUS_pause.flag exists
+ Checking for file: ABAQUS_pause
+ ABAQUS_pause.flag NOT exists, keep calculation
+ VEXTERNALDB: ABAQUS_stop.flag detected at StartIncrement. Terminating...
+Mon 16 Nov 2026 01:23:27 PM KST
+Abaqus Error: Abaqus/Explicit Analysis exited with an error - Please see the 
+status file for possible error messages if the file exists.
+Abaqus/Analysis exited with errors
