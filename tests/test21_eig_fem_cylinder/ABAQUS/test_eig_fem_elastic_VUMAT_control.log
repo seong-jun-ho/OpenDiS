@@ -4,10 +4,10 @@ Abaqus 2024
 USING MEMORY DOUG-LEA ALLOCATOR
 Abaqus License Manager checked out the following licenses:
 Abaqus/Explicit checked out 5 tokens from Flexnet server 147.46.38.198.
-<246 out of 579 licenses remain available>.
+<193 out of 579 licenses remain available>.
 Abaqus Warning: Your Abaqus license will expire in 17 days.
 Begin Compiling Double Precision Abaqus/Explicit User Subroutines
-Mon 16 Nov 2026 01:34:30 PM KST
+Mon 16 Nov 2026 02:08:15 PM KST
 Intel(R) Fortran Intel(R) 64 Compiler Classic for applications running on Intel(R) 64, Version 2021.9.0 Build 20230302_000000
 Copyright (C) 1985-2023 Intel Corporation.  All rights reserved.
 
@@ -20,20 +20,20 @@ Copyright (C) 1985-2023 Intel Corporation.  All rights reserved.
 
 GNU ld version 2.37-37.fc36
 End Linking Double Precision Abaqus/Explicit User Subroutines
-Mon 16 Nov 2026 01:34:33 PM KST
+Mon 16 Nov 2026 02:08:17 PM KST
 Begin Analysis Input File Processor
-Mon 16 Nov 2026 01:34:33 PM KST
+Mon 16 Nov 2026 02:08:17 PM KST
 Run pre
-Mon 16 Nov 2026 01:34:34 PM KST
+Mon 16 Nov 2026 02:08:18 PM KST
 End Analysis Input File Processor
 Begin Abaqus/Explicit Packager
-Mon 16 Nov 2026 01:34:34 PM KST
+Mon 16 Nov 2026 02:08:18 PM KST
 PAC_NUM_THREADS VALUE: 1
 Run package_dp
-Mon 16 Nov 2026 01:34:36 PM KST
+Mon 16 Nov 2026 02:08:19 PM KST
 End Abaqus/Explicit Packager
 Begin Abaqus/Explicit Analysis
-Mon 16 Nov 2026 01:34:36 PM KST
+Mon 16 Nov 2026 02:08:19 PM KST
 Run explicit_dp
  VEXTERNALDB: read Data_segs.txt, n_seg =          11  t_step =
   1.000000000000000E-008  EffSlip =   200.000000000000     
@@ -41,6 +41,7 @@ Run explicit_dp
   1.000000000000000E-006
  VEXTERNALDB: wrote FEMSTRESS for          11 segments from        1000 
  integration points
+ VEXTERNALDB: wrote SurfaceStress with        1000 sites
  [EndStep] kInc = 1. write ABAQUS_PAUSE.flag only
  VEXTERNALDB: read Data_segs.txt, n_seg =          11  t_step =
   1.000000000000000E-008  EffSlip =   200.000000000000     
@@ -48,34 +49,38 @@ Run explicit_dp
   1.000000000000000E-006
  VEXTERNALDB: wrote FEMSTRESS for          11 segments from        1000 
  integration points
+ VEXTERNALDB: wrote SurfaceStress with        1000 sites
  [EndStep] kInc =            2 
  . write ABAQUS_PAUSE.flag and ABAQUS_stress_ready.flag
- VEXTERNALDB: read Data_segs.txt, n_seg =          17  t_step =
+ VEXTERNALDB: read Data_segs.txt, n_seg =          11  t_step =
   1.000000000000000E-008  EffSlip =   200.000000000000     
  EndInc: kInc=           3  StepTime=  3.000000000000000E-006  dt=
   1.000000000000000E-006
- VEXTERNALDB: wrote FEMSTRESS for          17 segments from        1000 
+ VEXTERNALDB: wrote FEMSTRESS for          11 segments from        1000 
  integration points
+ VEXTERNALDB: wrote SurfaceStress with        1000 sites
  [EndStep] kInc =            3 
  . write ABAQUS_PAUSE.flag and ABAQUS_stress_ready.flag
- VEXTERNALDB: read Data_segs.txt, n_seg =          23  t_step =
+ VEXTERNALDB: read Data_segs.txt, n_seg =          11  t_step =
   1.000000000000000E-008  EffSlip =   200.000000000000     
  EndInc: kInc=           4  StepTime=  4.000000000000000E-006  dt=
   1.000000000000000E-006
- VEXTERNALDB: wrote FEMSTRESS for          23 segments from        1000 
+ VEXTERNALDB: wrote FEMSTRESS for          11 segments from        1000 
  integration points
+ VEXTERNALDB: wrote SurfaceStress with        1000 sites
  [EndStep] kInc =            4 
  . write ABAQUS_PAUSE.flag and ABAQUS_stress_ready.flag
- VEXTERNALDB: read Data_segs.txt, n_seg =          29  t_step =
+ VEXTERNALDB: read Data_segs.txt, n_seg =          11  t_step =
   1.000000000000000E-008  EffSlip =   200.000000000000     
  EndInc: kInc=           5  StepTime=  5.000000000000000E-006  dt=
   1.000000000000000E-006
- VEXTERNALDB: wrote FEMSTRESS for          29 segments from        1000 
+ VEXTERNALDB: wrote FEMSTRESS for          11 segments from        1000 
  integration points
+ VEXTERNALDB: wrote SurfaceStress with        1000 sites
  [EndStep] kInc =            5 
  . write ABAQUS_PAUSE.flag and ABAQUS_stress_ready.flag
  VEXTERNALDB: ABAQUS_stop.flag detected at StartIncrement. Terminating...
-Mon 16 Nov 2026 01:34:42 PM KST
+Mon 16 Nov 2026 02:08:26 PM KST
 Abaqus Error: Abaqus/Explicit Analysis exited with an error - Please see the 
 status file for possible error messages if the file exists.
 Abaqus/Analysis exited with errors
