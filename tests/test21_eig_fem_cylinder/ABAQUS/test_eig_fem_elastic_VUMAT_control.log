@@ -4,10 +4,10 @@ Abaqus 2024
 USING MEMORY DOUG-LEA ALLOCATOR
 Abaqus License Manager checked out the following licenses:
 Abaqus/Explicit checked out 5 tokens from Flexnet server 147.46.38.198.
-<193 out of 579 licenses remain available>.
+<202 out of 579 licenses remain available>.
 Abaqus Warning: Your Abaqus license will expire in 17 days.
 Begin Compiling Double Precision Abaqus/Explicit User Subroutines
-Mon 16 Nov 2026 02:08:15 PM KST
+Mon 16 Nov 2026 02:15:28 PM KST
 Intel(R) Fortran Intel(R) 64 Compiler Classic for applications running on Intel(R) 64, Version 2021.9.0 Build 20230302_000000
 Copyright (C) 1985-2023 Intel Corporation.  All rights reserved.
 
@@ -20,67 +20,292 @@ Copyright (C) 1985-2023 Intel Corporation.  All rights reserved.
 
 GNU ld version 2.37-37.fc36
 End Linking Double Precision Abaqus/Explicit User Subroutines
-Mon 16 Nov 2026 02:08:17 PM KST
+Mon 16 Nov 2026 02:15:31 PM KST
 Begin Analysis Input File Processor
-Mon 16 Nov 2026 02:08:17 PM KST
+Mon 16 Nov 2026 02:15:31 PM KST
 Run pre
-Mon 16 Nov 2026 02:08:18 PM KST
+Mon 16 Nov 2026 02:15:33 PM KST
 End Analysis Input File Processor
 Begin Abaqus/Explicit Packager
-Mon 16 Nov 2026 02:08:18 PM KST
+Mon 16 Nov 2026 02:15:33 PM KST
 PAC_NUM_THREADS VALUE: 1
 Run package_dp
-Mon 16 Nov 2026 02:08:19 PM KST
+Mon 16 Nov 2026 02:15:34 PM KST
 End Abaqus/Explicit Packager
 Begin Abaqus/Explicit Analysis
-Mon 16 Nov 2026 02:08:19 PM KST
+Mon 16 Nov 2026 02:15:34 PM KST
 Run explicit_dp
- VEXTERNALDB: read Data_segs.txt, n_seg =          11  t_step =
+ VEXTERNALDB: read Data_segs.txt, n_seg =           5  t_step =
   1.000000000000000E-008  EffSlip =   200.000000000000     
  EndInc: kInc=           1  StepTime=  1.000000000000000E-006  dt=
   1.000000000000000E-006
- VEXTERNALDB: wrote FEMSTRESS for          11 segments from        1000 
+ VEXTERNALDB: wrote FEMSTRESS for           5 segments from        1000 
  integration points
  VEXTERNALDB: wrote SurfaceStress with        1000 sites
  [EndStep] kInc = 1. write ABAQUS_PAUSE.flag only
- VEXTERNALDB: read Data_segs.txt, n_seg =          11  t_step =
+ VEXTERNALDB: read Data_segs.txt, n_seg =           5  t_step =
   1.000000000000000E-008  EffSlip =   200.000000000000     
  EndInc: kInc=           2  StepTime=  2.000000000000000E-006  dt=
   1.000000000000000E-006
- VEXTERNALDB: wrote FEMSTRESS for          11 segments from        1000 
+ VEXTERNALDB: wrote FEMSTRESS for           5 segments from        1000 
  integration points
  VEXTERNALDB: wrote SurfaceStress with        1000 sites
  [EndStep] kInc =            2 
  . write ABAQUS_PAUSE.flag and ABAQUS_stress_ready.flag
- VEXTERNALDB: read Data_segs.txt, n_seg =          11  t_step =
+ VEXTERNALDB: read Data_segs.txt, n_seg =           5  t_step =
   1.000000000000000E-008  EffSlip =   200.000000000000     
  EndInc: kInc=           3  StepTime=  3.000000000000000E-006  dt=
   1.000000000000000E-006
- VEXTERNALDB: wrote FEMSTRESS for          11 segments from        1000 
+ VEXTERNALDB: wrote FEMSTRESS for           5 segments from        1000 
  integration points
  VEXTERNALDB: wrote SurfaceStress with        1000 sites
  [EndStep] kInc =            3 
  . write ABAQUS_PAUSE.flag and ABAQUS_stress_ready.flag
- VEXTERNALDB: read Data_segs.txt, n_seg =          11  t_step =
+ VEXTERNALDB: read Data_segs.txt, n_seg =           5  t_step =
   1.000000000000000E-008  EffSlip =   200.000000000000     
  EndInc: kInc=           4  StepTime=  4.000000000000000E-006  dt=
   1.000000000000000E-006
- VEXTERNALDB: wrote FEMSTRESS for          11 segments from        1000 
+ VEXTERNALDB: wrote FEMSTRESS for           5 segments from        1000 
  integration points
  VEXTERNALDB: wrote SurfaceStress with        1000 sites
  [EndStep] kInc =            4 
  . write ABAQUS_PAUSE.flag and ABAQUS_stress_ready.flag
- VEXTERNALDB: read Data_segs.txt, n_seg =          11  t_step =
+ VEXTERNALDB: read Data_segs.txt, n_seg =           5  t_step =
   1.000000000000000E-008  EffSlip =   200.000000000000     
  EndInc: kInc=           5  StepTime=  5.000000000000000E-006  dt=
   1.000000000000000E-006
- VEXTERNALDB: wrote FEMSTRESS for          11 segments from        1000 
+ VEXTERNALDB: wrote FEMSTRESS for           5 segments from        1000 
  integration points
  VEXTERNALDB: wrote SurfaceStress with        1000 sites
  [EndStep] kInc =            5 
  . write ABAQUS_PAUSE.flag and ABAQUS_stress_ready.flag
+ VEXTERNALDB: read Data_segs.txt, n_seg =           5  t_step =
+  1.000000000000000E-008  EffSlip =   200.000000000000     
+ EndInc: kInc=           6  StepTime=  5.999999999999999E-006  dt=
+  1.000000000000000E-006
+ VEXTERNALDB: wrote FEMSTRESS for           5 segments from        1000 
+ integration points
+ VEXTERNALDB: wrote SurfaceStress with        1000 sites
+ [EndStep] kInc =            6 
+ . write ABAQUS_PAUSE.flag and ABAQUS_stress_ready.flag
+ VEXTERNALDB: read Data_segs.txt, n_seg =           5  t_step =
+  1.000000000000000E-008  EffSlip =   200.000000000000     
+ EndInc: kInc=           7  StepTime=  6.999999999999999E-006  dt=
+  1.000000000000000E-006
+ VEXTERNALDB: wrote FEMSTRESS for           5 segments from        1000 
+ integration points
+ VEXTERNALDB: wrote SurfaceStress with        1000 sites
+ [EndStep] kInc =            7 
+ . write ABAQUS_PAUSE.flag and ABAQUS_stress_ready.flag
+ VEXTERNALDB: read Data_segs.txt, n_seg =           5  t_step =
+  1.000000000000000E-008  EffSlip =   200.000000000000     
+ EndInc: kInc=           8  StepTime=  8.000000000000000E-006  dt=
+  1.000000000000000E-006
+ VEXTERNALDB: wrote FEMSTRESS for           5 segments from        1000 
+ integration points
+ VEXTERNALDB: wrote SurfaceStress with        1000 sites
+ [EndStep] kInc =            8 
+ . write ABAQUS_PAUSE.flag and ABAQUS_stress_ready.flag
+ VEXTERNALDB: read Data_segs.txt, n_seg =           5  t_step =
+  1.000000000000000E-008  EffSlip =   200.000000000000     
+ EndInc: kInc=           9  StepTime=  9.000000000000000E-006  dt=
+  1.000000000000000E-006
+ VEXTERNALDB: wrote FEMSTRESS for           5 segments from        1000 
+ integration points
+ VEXTERNALDB: wrote SurfaceStress with        1000 sites
+ [EndStep] kInc =            9 
+ . write ABAQUS_PAUSE.flag and ABAQUS_stress_ready.flag
+ VEXTERNALDB: read Data_segs.txt, n_seg =           5  t_step =
+  1.000000000000000E-008  EffSlip =   200.000000000000     
+ EndInc: kInc=          10  StepTime=  1.000000000000000E-005  dt=
+  1.000000000000000E-006
+ VEXTERNALDB: wrote FEMSTRESS for           5 segments from        1000 
+ integration points
+ VEXTERNALDB: wrote SurfaceStress with        1000 sites
+ [EndStep] kInc =           10 
+ . write ABAQUS_PAUSE.flag and ABAQUS_stress_ready.flag
+ VEXTERNALDB: read Data_segs.txt, n_seg =           5  t_step =
+  1.000000000000000E-008  EffSlip =   200.000000000000     
+ EndInc: kInc=          11  StepTime=  1.100000000000000E-005  dt=
+  1.000000000000000E-006
+ VEXTERNALDB: wrote FEMSTRESS for           5 segments from        1000 
+ integration points
+ VEXTERNALDB: wrote SurfaceStress with        1000 sites
+ [EndStep] kInc =           11 
+ . write ABAQUS_PAUSE.flag and ABAQUS_stress_ready.flag
+ VEXTERNALDB: read Data_segs.txt, n_seg =           5  t_step =
+  1.000000000000000E-008  EffSlip =   200.000000000000     
+ EndInc: kInc=          12  StepTime=  1.200000000000000E-005  dt=
+  1.000000000000000E-006
+ VEXTERNALDB: wrote FEMSTRESS for           5 segments from        1000 
+ integration points
+ VEXTERNALDB: wrote SurfaceStress with        1000 sites
+ [EndStep] kInc =           12 
+ . write ABAQUS_PAUSE.flag and ABAQUS_stress_ready.flag
+ VEXTERNALDB: read Data_segs.txt, n_seg =           5  t_step =
+  1.000000000000000E-008  EffSlip =   200.000000000000     
+ EndInc: kInc=          13  StepTime=  1.300000000000000E-005  dt=
+  1.000000000000000E-006
+ VEXTERNALDB: wrote FEMSTRESS for           5 segments from        1000 
+ integration points
+ VEXTERNALDB: wrote SurfaceStress with        1000 sites
+ [EndStep] kInc =           13 
+ . write ABAQUS_PAUSE.flag and ABAQUS_stress_ready.flag
+ VEXTERNALDB: read Data_segs.txt, n_seg =           5  t_step =
+  1.000000000000000E-008  EffSlip =   200.000000000000     
+ EndInc: kInc=          14  StepTime=  1.400000000000000E-005  dt=
+  1.000000000000000E-006
+ VEXTERNALDB: wrote FEMSTRESS for           5 segments from        1000 
+ integration points
+ VEXTERNALDB: wrote SurfaceStress with        1000 sites
+ [EndStep] kInc =           14 
+ . write ABAQUS_PAUSE.flag and ABAQUS_stress_ready.flag
+ VEXTERNALDB: read Data_segs.txt, n_seg =           5  t_step =
+  1.000000000000000E-008  EffSlip =   200.000000000000     
+ EndInc: kInc=          15  StepTime=  1.500000000000000E-005  dt=
+  1.000000000000000E-006
+ VEXTERNALDB: wrote FEMSTRESS for           5 segments from        1000 
+ integration points
+ VEXTERNALDB: wrote SurfaceStress with        1000 sites
+ [EndStep] kInc =           15 
+ . write ABAQUS_PAUSE.flag and ABAQUS_stress_ready.flag
+ VEXTERNALDB: read Data_segs.txt, n_seg =           5  t_step =
+  1.000000000000000E-008  EffSlip =   200.000000000000     
+ EndInc: kInc=          16  StepTime=  1.600000000000000E-005  dt=
+  1.000000000000000E-006
+ VEXTERNALDB: wrote FEMSTRESS for           5 segments from        1000 
+ integration points
+ VEXTERNALDB: wrote SurfaceStress with        1000 sites
+ [EndStep] kInc =           16 
+ . write ABAQUS_PAUSE.flag and ABAQUS_stress_ready.flag
+ VEXTERNALDB: read Data_segs.txt, n_seg =           5  t_step =
+  1.000000000000000E-008  EffSlip =   200.000000000000     
+ EndInc: kInc=          17  StepTime=  1.700000000000000E-005  dt=
+  1.000000000000000E-006
+ VEXTERNALDB: wrote FEMSTRESS for           5 segments from        1000 
+ integration points
+ VEXTERNALDB: wrote SurfaceStress with        1000 sites
+ [EndStep] kInc =           17 
+ . write ABAQUS_PAUSE.flag and ABAQUS_stress_ready.flag
+ VEXTERNALDB: read Data_segs.txt, n_seg =           5  t_step =
+  1.000000000000000E-008  EffSlip =   200.000000000000     
+ EndInc: kInc=          18  StepTime=  1.800000000000000E-005  dt=
+  1.000000000000000E-006
+ VEXTERNALDB: wrote FEMSTRESS for           5 segments from        1000 
+ integration points
+ VEXTERNALDB: wrote SurfaceStress with        1000 sites
+ [EndStep] kInc =           18 
+ . write ABAQUS_PAUSE.flag and ABAQUS_stress_ready.flag
+ VEXTERNALDB: read Data_segs.txt, n_seg =           5  t_step =
+  1.000000000000000E-008  EffSlip =   200.000000000000     
+ EndInc: kInc=          19  StepTime=  1.900000000000000E-005  dt=
+  1.000000000000000E-006
+ VEXTERNALDB: wrote FEMSTRESS for           5 segments from        1000 
+ integration points
+ VEXTERNALDB: wrote SurfaceStress with        1000 sites
+ [EndStep] kInc =           19 
+ . write ABAQUS_PAUSE.flag and ABAQUS_stress_ready.flag
+ VEXTERNALDB: read Data_segs.txt, n_seg =           5  t_step =
+  1.000000000000000E-008  EffSlip =   200.000000000000     
+ EndInc: kInc=          20  StepTime=  2.000000000000001E-005  dt=
+  1.000000000000000E-006
+ VEXTERNALDB: wrote FEMSTRESS for           5 segments from        1000 
+ integration points
+ VEXTERNALDB: wrote SurfaceStress with        1000 sites
+ [EndStep] kInc =           20 
+ . write ABAQUS_PAUSE.flag and ABAQUS_stress_ready.flag
+ VEXTERNALDB: read Data_segs.txt, n_seg =           5  t_step =
+  1.000000000000000E-008  EffSlip =   200.000000000000     
+ EndInc: kInc=          21  StepTime=  2.100000000000001E-005  dt=
+  1.000000000000000E-006
+ VEXTERNALDB: wrote FEMSTRESS for           5 segments from        1000 
+ integration points
+ VEXTERNALDB: wrote SurfaceStress with        1000 sites
+ [EndStep] kInc =           21 
+ . write ABAQUS_PAUSE.flag and ABAQUS_stress_ready.flag
+ VEXTERNALDB: read Data_segs.txt, n_seg =           5  t_step =
+  1.000000000000000E-008  EffSlip =   200.000000000000     
+ EndInc: kInc=          22  StepTime=  2.200000000000001E-005  dt=
+  1.000000000000000E-006
+ VEXTERNALDB: wrote FEMSTRESS for           5 segments from        1000 
+ integration points
+ VEXTERNALDB: wrote SurfaceStress with        1000 sites
+ [EndStep] kInc =           22 
+ . write ABAQUS_PAUSE.flag and ABAQUS_stress_ready.flag
+ VEXTERNALDB: read Data_segs.txt, n_seg =           5  t_step =
+  1.000000000000000E-008  EffSlip =   200.000000000000     
+ EndInc: kInc=          23  StepTime=  2.300000000000001E-005  dt=
+  1.000000000000000E-006
+ VEXTERNALDB: wrote FEMSTRESS for           5 segments from        1000 
+ integration points
+ VEXTERNALDB: wrote SurfaceStress with        1000 sites
+ [EndStep] kInc =           23 
+ . write ABAQUS_PAUSE.flag and ABAQUS_stress_ready.flag
+ VEXTERNALDB: read Data_segs.txt, n_seg =           5  t_step =
+  1.000000000000000E-008  EffSlip =   200.000000000000     
+ EndInc: kInc=          24  StepTime=  2.400000000000001E-005  dt=
+  1.000000000000000E-006
+ VEXTERNALDB: wrote FEMSTRESS for           5 segments from        1000 
+ integration points
+ VEXTERNALDB: wrote SurfaceStress with        1000 sites
+ [EndStep] kInc =           24 
+ . write ABAQUS_PAUSE.flag and ABAQUS_stress_ready.flag
+ VEXTERNALDB: read Data_segs.txt, n_seg =           5  t_step =
+  1.000000000000000E-008  EffSlip =   200.000000000000     
+ EndInc: kInc=          25  StepTime=  2.500000000000001E-005  dt=
+  1.000000000000000E-006
+ VEXTERNALDB: wrote FEMSTRESS for           5 segments from        1000 
+ integration points
+ VEXTERNALDB: wrote SurfaceStress with        1000 sites
+ [EndStep] kInc =           25 
+ . write ABAQUS_PAUSE.flag and ABAQUS_stress_ready.flag
+ VEXTERNALDB: read Data_segs.txt, n_seg =           5  t_step =
+  1.000000000000000E-008  EffSlip =   200.000000000000     
+ EndInc: kInc=          26  StepTime=  2.600000000000001E-005  dt=
+  1.000000000000000E-006
+ VEXTERNALDB: wrote FEMSTRESS for           5 segments from        1000 
+ integration points
+ VEXTERNALDB: wrote SurfaceStress with        1000 sites
+ [EndStep] kInc =           26 
+ . write ABAQUS_PAUSE.flag and ABAQUS_stress_ready.flag
+ VEXTERNALDB: read Data_segs.txt, n_seg =           5  t_step =
+  1.000000000000000E-008  EffSlip =   200.000000000000     
+ EndInc: kInc=          27  StepTime=  2.700000000000001E-005  dt=
+  1.000000000000000E-006
+ VEXTERNALDB: wrote FEMSTRESS for           5 segments from        1000 
+ integration points
+ VEXTERNALDB: wrote SurfaceStress with        1000 sites
+ [EndStep] kInc =           27 
+ . write ABAQUS_PAUSE.flag and ABAQUS_stress_ready.flag
+ VEXTERNALDB: read Data_segs.txt, n_seg =           5  t_step =
+  1.000000000000000E-008  EffSlip =   200.000000000000     
+ EndInc: kInc=          28  StepTime=  2.800000000000001E-005  dt=
+  1.000000000000000E-006
+ VEXTERNALDB: wrote FEMSTRESS for           5 segments from        1000 
+ integration points
+ VEXTERNALDB: wrote SurfaceStress with        1000 sites
+ [EndStep] kInc =           28 
+ . write ABAQUS_PAUSE.flag and ABAQUS_stress_ready.flag
+ VEXTERNALDB: read Data_segs.txt, n_seg =           5  t_step =
+  1.000000000000000E-008  EffSlip =   200.000000000000     
+ EndInc: kInc=          29  StepTime=  2.900000000000001E-005  dt=
+  1.000000000000000E-006
+ VEXTERNALDB: wrote FEMSTRESS for           5 segments from        1000 
+ integration points
+ VEXTERNALDB: wrote SurfaceStress with        1000 sites
+ [EndStep] kInc =           29 
+ . write ABAQUS_PAUSE.flag and ABAQUS_stress_ready.flag
+ VEXTERNALDB: read Data_segs.txt, n_seg =           5  t_step =
+  1.000000000000000E-008  EffSlip =   200.000000000000     
+ EndInc: kInc=          30  StepTime=  3.000000000000001E-005  dt=
+  1.000000000000000E-006
+ VEXTERNALDB: wrote FEMSTRESS for           5 segments from        1000 
+ integration points
+ VEXTERNALDB: wrote SurfaceStress with        1000 sites
+ [EndStep] kInc =           30 
+ . write ABAQUS_PAUSE.flag and ABAQUS_stress_ready.flag
  VEXTERNALDB: ABAQUS_stop.flag detected at StartIncrement. Terminating...
-Mon 16 Nov 2026 02:08:26 PM KST
+Mon 16 Nov 2026 02:16:27 PM KST
 Abaqus Error: Abaqus/Explicit Analysis exited with an error - Please see the 
 status file for possible error messages if the file exists.
 Abaqus/Analysis exited with errors
