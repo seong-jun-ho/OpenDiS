@@ -37,7 +37,14 @@ class SimulationDriver(SimulateNetwork):
     def __init__(self, state: dict,
                  remote_stress=None, remote_force=None,
                  surface_mobility=None, surface_topology=None,
-                 nucleation=None, 
+                 nucleation=None,
+                 max_nuc_events=None,
+                 surface_pin=False,
+                 fem_node_feedback=True,
+                 erate=None,
+                 specimen_length=None,
+                 load_type=2,
+                 prod_protocol=None,
                  **kwargs) -> None:
         super().__init__(state, **kwargs)
 
@@ -46,6 +53,30 @@ class SimulationDriver(SimulateNetwork):
         self.surface_mobility = surface_mobility
         self.surface_topology = surface_topology
         self.nucleation = nucleation
+        # (11/18/2026, junho) Stop nucleating after this many loops.  None is
+        # unlimited, which is what a production run wants; a validation run
+        # sets 1 so the plastic strain of a single loop can be read on its own.
+        self.max_nuc_events = max_nuc_events
+        self.nuc_events = 0
+        # (11/18/2026, junho) Pin every node that reaches the free surface,
+        # instead of modelling a coating.  Off by default; see apply_rn_check.
+        self.surface_pin = surface_pin
+        # (11/18/2026, junho) Take rn_check back from the FEM.  On is the only
+        # correct setting for a real run; off is for showing what it does.
+        self.fem_node_feedback = fem_node_feedback
+        # (11/18/2026, junho) Constant strain rate, the way production
+        # loads a deck.  erate is 1/s and specimen_length is in b;
+        # together they set how far the loaded face moves each cycle.
+        # See ProdProtocol.write_FEM_deltaU, and note the factor of
+        # 0.01 VUAMP applies.  Leaving erate None keeps the file at
+        # zero, which is what every run so far has used.
+        self.erate = erate
+        self.specimen_length = specimen_length
+        self.load_type = load_type
+        # (11/17/2026, junho) Set this to drive the *production* ParaDiS VUMAT
+        # (eig_fem_dis.prod_protocol.ProdProtocol).  None keeps the
+        # original ABAQUS_pause/running flag path untouched.
+        self.prod_protocol = prod_protocol
         
         # Launch abaqus
         # or put at the beginning of test case
@@ -57,6 +88,23 @@ class SimulationDriver(SimulateNetwork):
                                   runs ABAQUS to calculate stress field. 
         """
         print("------step_begin-------")
+        if self.prod_protocol is not None:
+            # Production VUMAT path: Data_segs.txt and rn_matrix.txt were written
+            # and the turn handed over at the end of the previous step, so here we
+            # only wait for ABAQUS and turn its ELEMENT stress into the SEGMENT
+            # stress that calforce reads.
+            istep = state['istep']
+            if istep > 0:
+                pp = self.prod_protocol
+                if not pp.wait_for_dd_turn():
+                    raise RuntimeError("prod_protocol: ABAQUS did not hand back")
+                pp.write_FEMSTRESS(DM, pp.read_element_stress())
+                pp.write_SurfaceStress()
+                # (11/18/2026, junho) and take back what the FEM says about the nodes
+                self.apply_rn_check(DM, state)
+                # (11/18/2026, junho) and then throw away what has left
+                self.surface_cleanup(DM, state)
+            return
         if self.remote_stress != None:
             istep = state['istep']
             if istep == 0: # skip the first step
@@ -69,6 +117,210 @@ class SimulationDriver(SimulateNetwork):
                 self.calforce.FEMRemoteStress(DM, state)
                 
         pass
+    def apply_rn_check(self, DM: DisNetManager, state: dict):
+        """Take back what the FEM says about each node.
+
+        This is the other half of the handshake: write_rn_matrix sends the
+        nodes out, the VUMAT looks for each one in the mesh, and rn_check
+        comes back.  Four things follow from it, and they are the four the
+        MATLAB driver does
+        (generate_postprocessing_data12_cleanup_vec.m:206-221):
+
+          free node the FEM could not place      -> it left the body: flag 6
+          free node the FEM placed, echoing 7    -> inside a second phase: pin it
+          surface node with a projection point   -> move it onto the surface
+          pinned node the FEM could not place    -> flag 6
+
+        Nothing is deleted here, in either code.  A node that leaves the
+        body becomes a surface node and the surface topology deals with it.
+
+        The projection moves a node without that move sweeping any area.
+        That is deliberate and it is what MATLAB does too: the projected
+        position is what restart.data hands ParaDiS, so it is the start of
+        the next step, not the end of this one.  Here the same holds
+        because save_old_nodes runs later, in step_integrate.
+
+        (11/18/2026, junho)
+        """
+        pp = self.prod_protocol
+        if pp is None:
+            return
+        if not self.fem_node_feedback:
+            pp.read_rn_check()          # still empty it, or it grows without bound
+            print("[RN] fem_node_feedback is off; the FEM is not listened to")
+            return
+
+        seen = pp.read_rn_check()
+        G = DM.get_disnet(DisNet)
+        tags = np.asarray(DM.export_data()['nodes']['tags'], dtype=int)
+        if not seen:
+            print("[RN] rn_check is empty - the FEM said nothing about %d nodes"
+                  % len(tags))
+            return
+
+        FREE, SURF, PIN = 0, 6, 7
+        left = pinned = projected = unpinned = 0
+        for i, tag in enumerate(tags):
+            node = G.nodes(tuple(tag))
+            flag = int(node.constraint)
+            hit = seen.get(i)
+
+            if flag == FREE:
+                # A free node keeps its flag only if the FEM placed it AND
+                # echoed 0 back.  Anything else means it is on, or past, a
+                # boundary of some kind.
+                if hit is not None and hit[0] == FREE:
+                    pass
+                elif hit is not None and hit[0] == PIN:
+                    node.constraint = PIN
+                    pinned += 1
+                else:
+                    node.constraint = SURF
+                    left += 1
+            elif flag == SURF:
+                if hit is not None and np.any(np.abs(hit[1]) > 0.0):
+                    node.R = np.asarray(hit[1], dtype=float).copy()
+                    projected += 1
+            elif flag == PIN:
+                if hit is None:
+                    node.constraint = SURF
+                    unpinned += 1
+
+        if self.surface_pin:
+            # (2026-09-11) Pin at the free surface instead of building
+            # coating elements, as the MATLAB driver does at
+            # generate_postprocessing_data12_cleanup_vec.m:228-240.  flag 7
+            # is the same value the dualPhase VUMAT gave nodes inside the
+            # coating, so everything downstream is unchanged.
+            n = sum(1 for t in tags
+                    if int(G.nodes(tuple(t)).constraint) == SURF)
+            for t in tags:
+                nd = G.nodes(tuple(t))
+                if int(nd.constraint) == SURF:
+                    nd.constraint = PIN
+            print("[RN] surface_pin: flag 6 -> flag 7 on %d nodes" % n)
+
+        print("[RN] %d nodes: %d left the body, %d pinned by the FEM, "
+              "%d projected onto the surface, %d unpinned"
+              % (len(tags), left, pinned, projected, unpinned))
+
+    def surface_cleanup(self, DM: DisNetManager, state: dict):
+        """Throw away what has left the body, as the MATLAB driver does.
+
+        apply_rn_check only decides which nodes are surface nodes.  What
+        happens to them is a second block in the same MATLAB function,
+        generate_postprocessing_data12_cleanup_vec.m:341-470, and it is
+        where things actually get deleted.  Six rules, in this order:
+
+          1  a two-armed node whose BOTH neighbours are surface nodes
+             becomes a surface node too (the flag walks along a chain)
+          2  a segment with surface nodes at BOTH ends is deleted
+             -- "is outside of the domain: deleted"
+          3  a segment whose midpoint is in no element at all, with one
+             arm or fewer at each end, is deleted as debris
+          4  a surface node with a single arm whose midpoint is outside
+             is moved to that midpoint
+          5  a node with more than six arms, and its neighbours, are pinned
+          6  a node left with no arms is deleted
+
+        Rule 3 needs to know which element holds each segment midpoint.
+        That is not searched for geometrically: the VUMAT writes the pair
+        it used into Output_link%04d.txt and MATLAB looks it up there
+        (:298-336).  read_link_table already reads that file.
+
+        Rule 1 reads flags while it sets them, so its result depends on
+        the order segments come in -- that is true of the MATLAB too, and
+        the order is kept rather than "improved" to a fixed point, which
+        would flag whole chains the MATLAB would not.
+
+        (11/18/2026, junho)
+        """
+        pp = self.prod_protocol
+        if pp is None or not self.fem_node_feedback:
+            return
+
+        SURF, PIN = 6, 7
+        G = DM.get_disnet(DisNet)
+        # the assignment write_FEMSTRESS already made this exchange, not a
+        # second read of a file it has emptied (see patch_share_assign.py)
+        tbl = pp.seg_element
+
+        # tag -> rn_matrix row, the numbering write_rn_matrix sent out.  The
+        # network has not changed since, so the rows still line up.
+        rows = {tuple(t): i for i, t in
+                enumerate(np.asarray(DM.export_data()['nodes']['tags'], int))}
+
+        def element_of(t1, t2):
+            a, b = rows.get(t1), rows.get(t2)
+            if a is None or b is None:
+                return 0
+            e = tbl.get((a, b))
+            if e is None:
+                e = tbl.get((b, a), 0)
+            return int(e)
+
+        def flag(t):
+            return int(G.nodes(t).constraint)
+
+        def segs():
+            return [(tuple(a), tuple(b))
+                    for (a, b), _ in G.all_segments_mapping()]
+
+        n_flag = n_out = n_debris = n_moved = n_pin = n_node = 0
+
+        # 1 -------------------------------------------------- flag walks on
+        if state.get('istep', 0) > 2:
+            for t1, t2 in segs():
+                for a, b in ((t1, t2), (t2, t1)):
+                    if flag(a) == SURF and flag(b) != SURF \
+                            and G.out_degree(b) == 2:
+                        if all(flag(tuple(n)) == SURF
+                               for n in G.neighbors_tags(b)):
+                            G.nodes(b).constraint = SURF
+                            n_flag += 1
+
+        # 2 ------------------------------- both ends outside: drop the arm
+        for t1, t2 in segs():
+            if flag(t1) == SURF and flag(t2) == SURF:
+                G._remove_edge(t1, t2)
+                n_out += 1
+
+        # 3 ------------------------------------------ debris on the surface
+        for t1, t2 in segs():
+            if element_of(t1, t2) == 0 \
+                    and G.out_degree(t1) <= 1 and G.out_degree(t2) <= 1:
+                G._remove_edge(t1, t2)
+                n_debris += 1
+
+        # 4 ---------------------- a lone surface node follows its arm inward
+        for t1, t2 in segs():
+            if element_of(t1, t2) != 0:
+                continue
+            for a, b in ((t1, t2), (t2, t1)):
+                if flag(a) == SURF and G.out_degree(a) == 1:
+                    G.nodes(a).R = 0.5 * (np.asarray(G.nodes(a).R, float)
+                                          + np.asarray(G.nodes(b).R, float))
+                    n_moved += 1
+
+        # 5 ------------------------------------------- too many arms: pin it
+        for t in list(G.all_nodes_tags()):
+            if G.out_degree(t) > 6:
+                G.nodes(t).constraint = PIN
+                for nb in G.neighbors_tags(t):
+                    G.nodes(tuple(nb)).constraint = PIN
+                n_pin += 1
+
+        # 6 --------------------------------------------- nothing left to do
+        for t in list(G.all_nodes_tags()):
+            if G.out_degree(t) == 0:
+                G._remove_node(t)
+                n_node += 1
+
+        if n_flag or n_out or n_debris or n_moved or n_pin or n_node:
+            print("[CLEAN] flag walked %d, outside %d, debris %d, "
+                  "moved %d, pinned %d, nodes dropped %d"
+                  % (n_flag, n_out, n_debris, n_moved, n_pin, n_node))
+
     def step_nucleate(self, DM: DisNetManager, state: dict):
         """
         3 Def is called here 
@@ -81,7 +333,25 @@ class SimulationDriver(SimulateNetwork):
         nu = self.nucleation
         if nu is None:
             print("[NUC] no nucleator attached; skip")
-            return  
+            return
+
+        if (self.max_nuc_events is not None
+                and self.nuc_events >= self.max_nuc_events):
+            print("[NUC] %d loop(s) nucleated, cap is %d; skip"
+                  % (self.nuc_events, self.max_nuc_events))
+            return
+
+        # (11/17/2026, junho) nothing has run on the FEM side yet on the first
+        # step, so there is no stress to decide nucleation from.  Skip rather
+        # than fail - production has the same gap on its first cycle.
+        import os as _os
+        _sf = _os.path.join(getattr(nu, "workdir", "."),
+                            getattr(nu, "dir_femstress", "") or "",
+                            getattr(nu, "stress_filename", "SurfaceStress"))
+        if not _os.path.exists(_sf):
+            print("[NUC] no %s yet (first step); skip"
+                  % _os.path.basename(_sf))
+            return
 
         # 1) call make_nuc_sites
         nu.make_nuc_sites()
@@ -104,23 +374,25 @@ class SimulationDriver(SimulateNetwork):
 
         # 4) call loopgenerate
         for k in sel:
-            # [2026-11-16] 새 루프 노드에 old 좌표를 달아 준다.
-            # save_old_nodes 는 step_integrate 에서 이미 돌았으므로, 여기서
-            # 생기는 노드는 시작 위치가 없다. ParaDiS 는 그런 노드의 old 좌표를
-            # 루프 중심에 둔다 (src/LoopGenerate_FCC.cc:131-133):
-            # 그러면 세그먼트별로 쓸고 간 삼각형의 합 = 루프 면적이 되어,
-            # 갓 생긴 루프의 면적이 그 스텝의 소성변형률로 한 번 계산된다.
+            # (11/17/2026, junho) Give the new loop nodes an old position.
+            # save_old_nodes already ran in step_integrate, so a node born here
+            # has no start-of-step position.  ParaDiS puts it at the centre of
+            # the loop (src/LoopGenerate_FCC.cc:131-133), which makes the
+            # per-segment swept triangles add up to the area of the loop: a
+            # freshly nucleated loop contributes its own area to the plastic
+            # strain of that step, once.
             G = DM.get_disnet(DisNet)
             before = set(tuple(t) for t in G.all_nodes_tags())
 
             nu.loopgenerate(DM, site_index=int(k), state=state)
+            self.nuc_events += 1
 
             G = DM.get_disnet(DisNet)
             fresh = [t for t in (tuple(x) for x in G.all_nodes_tags())
                      if t not in before]
             oldpos = state.get('oldpos_dict')
             if oldpos is None:
-                print("[NUC] oldpos_dict 가 없다 - old 좌표 등록을 건너뛴다")
+                print("[NUC] no oldpos_dict - skipping the old position")
             elif fresh:
                 c = np.array([float(nu.x[k]), float(nu.y[k]), float(nu.z[k])])
                 for t in fresh:
@@ -132,9 +404,7 @@ class SimulationDriver(SimulateNetwork):
     def step_integrate(self, DM: DisNetManager, state: dict):
         """step_integrate: invoked for time-integration at each time step
         """
-        # [2026-11-16] upstream (1573301, 537dd5b) 이 PyDiS 에 save_old_nodes /
-        # plastic_strain 을 구현했다. 옛 위치는 state['oldpos_dict'] 에 **태그로**
-        # 저장되므로 remesh/collision 이 노드를 재색인해도 대응이 유지된다.
+        # (11/17/2026, junho) uncommented save_old_nodes / plastic_strain
         self.save_old_nodes(DM, state)
 
         print("------step_integrate-------")
@@ -172,22 +442,16 @@ class SimulationDriver(SimulateNetwork):
     # We are waiting for the update which could export old_position of nodes.
     def write_Dis_Segs(self, DM: DisNetManager, filename_Dis_Segs: str,
                        state: dict = None):
-        """Write DisNetManager data to 'Dis_Segs' file
+        """Write the segments in the format the VUMAT reads
+        (VUMAT_DDM_multiple_DDcycle.for:1826-1829).
 
-        [Format] VUMAT (VUMAT_DDM_multiple_DDcycle.for:1826-1829) 이 읽는 그대로:
           line 1 : n_segment  n_segment_final  t_step  EffSlip
-          rows   : NodeID NbrID | r1_old(3) r2_old(3) | r1_new(3) r2_new(3) | dyad(9)
+          rows   : id1 id2 | r1_old(3) r2_old(3) | r1_new(3) r2_new(3) | dyad(9)
 
-        ParaDiS 의 src/WriteArms.cc 와 같은 규약이다:
-          e    = r2_new - r1_old ,  h = r1_new - r2_old
-          n    = e x h                      (쓸고 간 사각형의 법선)
-          nhat = n / |n|                    (**단위벡터**. 크기는 VUMAT 이
-                                             rn_old/rn_new 로 다시 만든다)
-          dyad = outer(nhat, b)
+        dyad = outer(nhat, b), nhat the unit normal of the swept
+        quadrilateral - the same convention as ParaDiS src/WriteArms.cc.
 
-        [2026-11-16] 옛 위치는 upstream 의 save_old_nodes 가 넣어 준
-        state['oldpos_dict'] (태그 -> 위치) 에서 가져온다.
-        예전에는 R_old = R - b 로 가짜를 넣고 있었다.
+        (11/17/2026, junho) old positions come from save_old_nodes.
         """
         cell = DM.cell
         data = DM.export_data()
@@ -196,14 +460,32 @@ class SimulationDriver(SimulateNetwork):
 
         oldpos = None if state is None else state.get('oldpos_dict')
         if oldpos is None:
-            raise ValueError(
-                "write_Dis_Segs: state['oldpos_dict'] 가 없다. "
-                "step_integrate 가 save_old_nodes 를 부르는지 확인할 것.")
+            raise ValueError("write_Dis_Segs: no state['oldpos_dict'] - "
+                             "is step_integrate calling save_old_nodes?")
 
-        r1_old = old_positions_for(tags1, oldpos)
-        r2_old = old_positions_for(tags2, oldpos)
+        # (11/17/2026, junho) a node made by topology after save_old_nodes has
+        # no start-of-step position; it swept nothing, so old = current.
+        # Count them out loud - this is an approximation, not a detail.
+        def _old_or_current(tags, now):
+            out = np.empty((len(tags), 3), dtype=float)
+            missing = 0
+            for i, t in enumerate(tags):
+                key = tuple(t)
+                if key in oldpos:
+                    out[i] = oldpos[key]
+                else:
+                    out[i] = now[i]
+                    missing += 1
+            return out, missing
 
-        # segment_dyads 와 같은 최소상 순서
+        r1_old, m1 = _old_or_current(tags1, r1)
+        r2_old, m2 = _old_or_current(tags2, r2)
+        if m1 + m2:
+            print("write_Dis_Segs: %d node slots had no start-of-step position "
+                  "(created by topology after save_old_nodes); "
+                  "treated as not having swept" % (m1 + m2))
+
+        # same minimum-image order as segment_dyads
         r2 = np.asarray(cell.closest_image(Rref=r1, R=r2))
         r3 = np.asarray(cell.closest_image(Rref=r1, R=r1_old))
         r4 = np.asarray(cell.closest_image(Rref=r3, R=r2_old))
@@ -217,14 +499,23 @@ class SimulationDriver(SimulateNetwork):
         print("write_Dis_Segs: %d segments, %d swept a non-zero area"
               % (Nseg, n_moved))
 
-        t_step = float(state.get('dt', 0.0))
+        # The FEM time window this sweep is spread over, not the DD
+        # timestep: see the module docstring of patch_tstep.py and
+        # param.m's dt_FEM_each_step on the production side.
+        t_step = float(state.get('dt_FEM_each_step',
+                                 state.get('dt', 0.0)))
         eff_slip = float(state.get('EffSlip', 0.0))
 
-        nid1 = np.asarray(tags1, dtype=int).reshape(-1, 2)[:, 1]
-        nid2 = np.asarray(tags2, dtype=int).reshape(-1, 2)[:, 1]
+        # Row positions in the node array, the same numbering
+        # write_rn_matrix sends and write_FEMSTRESS looks up with.  Not the
+        # tag: the VUMAT echoes whatever is written here into Output_link,
+        # and a tag stops matching its row the moment topology hands out a
+        # new one.
+        nodeids = np.asarray(data['segs']['nodeids'], dtype=int).reshape(-1, 2)
+        nid1, nid2 = nodeids[:, 0], nodeids[:, 1]
 
         with open(filename_Dis_Segs, "w") as file:
-            # 아직 서브스텝 병합이 없으므로 final block = 전체
+            # nothing merges substeps yet, so the final block is all of it
             file.write("%d %d %.8e %.8e\n" % (Nseg, Nseg, t_step, eff_slip))
             for i in range(Nseg):
                 vals = list(r3[i]) + list(r4[i]) + list(r1[i]) + list(r2[i]) \
@@ -261,12 +552,40 @@ class SimulationDriver(SimulateNetwork):
             # Here we call a new function to print out the data to Dis_Segs
             self.write_Dis_Segs(DM, os.path.join(self.write_dir,
                                 f'Dis_Segs_{istep}'), state)
-            # [2026-11-16] ABAQUS 가 읽을 자리에도 같은 내용을 둔다.
-            # 새 VUMAT 이 vexternaldb(StartIncrement) 에서 Data_segs.txt 를
-            # 읽어 eigenstrain 을 실제로 뺀다.
+            # (11/17/2026, junho) Put the same thing where ABAQUS reads it: the
+            # VUMAT reads Data_segs.txt in vexternaldb(StartIncrement) and takes
+            # the eigenstrain out there.
             aba = state.get('foldername_ABAQUS', None)
             if aba:
-                self.write_Dis_Segs(DM, os.path.join(aba, 'Data_segs.txt'), state)  # create with the step number
+                self.write_Dis_Segs(DM, os.path.join(aba, 'Data_segs.txt'), state)
+                # (11/17/2026, junho) Production VUMAT also wants the node list, and
+                # the turn is handed back by renaming the flag (MATLAB does the
+                # same at DDM_Linux_v0.m:379).
+                if self.prod_protocol is not None:
+                    self.prod_protocol.write_rn_matrix(DM, state)
+                    # (11/18/2026, junho) and how far to pull this cycle
+                    if (self.erate is not None
+                            and self.specimen_length is not None):
+                        du = (float(self.erate)
+                              * float(state.get('dt', 0.0))
+                              * float(self.specimen_length))
+                        self.prod_protocol.write_FEM_deltaU(
+                            self.load_type, du)
+                    self.prod_protocol.release_to_abaqus()
+
+            # (11/17/2026, junho) For checking: keep the dEp that PyDiS worked out
+            # itself.  Against the value computed by hand from Dis_Segs it gives
+            # two independent paths to the same plastic strain.
+            dep = state.get('dEp', None)
+            if dep is not None:
+                p = os.path.join(self.write_dir, 'dEp_pydis.csv')
+                if not os.path.exists(p):
+                    with open(p, 'w') as f:
+                        f.write('step,dEp_xx,dEp_yy,dEp_zz,dEp_yz,dEp_xz,dEp_xy\n')
+                with open(p, 'a') as f:
+                    f.write('%d,' % istep
+                            + ','.join('%.10e' % v for v in np.asarray(dep).ravel())
+                            + '\n')  # create with the step number
 
     #def my_function(self, DM: DisNetManager, state: dict):
     #    print("my_new_function is called")
@@ -588,24 +907,31 @@ class Nucleation:
         # copy state as st
         st = dict(state)
         st.setdefault("center", (float(self.x[k]), float(self.y[k]), float(self.z[k])))
-        st.setdefault("loopR", 40.0)
+        # (11/18/2026, junho) ParaDiS reads this from the control file as
+        # LoopRadius and defaults it to 50 b (src/Param.cc:575).  None of the
+        # 125 control files in the production tree sets it, so every
+        # production run has used 50.
+        st.setdefault("loopR", 50.0)
         st.setdefault("normal", n)
         st.setdefault("burgers", b)
 
         # call 
         c = np.asarray(st["center"], float)
-        #R = float(st["loopR"])
-        R = float(200)
+        R = float(st["loopR"])
         nrm = np.asarray(st["normal"], float)
         bvec = np.asarray(st["burgers"], float)
 
         # Num node: int(2πR/mexseg), 5~10
         num_min = int(st.get("num_min", 5))
         num_max = int(st.get("num_max", 10))
-        seg_len = float(st.get("seg_len", st.get("mexseg", 15.0)))
+        # (11/18/2026, junho) ParaDiS: NumNode = 2 pi R / maxSeg, clamped to
+        # 5..10 (src/LoopGenerate_FCC.cc:63-98).  "mexseg" was a typo for the
+        # state key "maxseg", so this read the 15.0 default instead of the
+        # deck's maximum segment length, and the count was overridden by 6
+        # regardless.
+        seg_len = float(st.get("seg_len", st.get("maxseg", 15.0)))
         est = int(2.0 * np.pi * R / max(seg_len, 1e-9))
-        #nnode = max(5, min(num_max, max(num_min, est)))
-        nnode = int(6)
+        nnode = max(num_min, min(num_max, est))
 
         # lower bound
         if nnode < num_min:
@@ -633,8 +959,11 @@ class Nucleation:
         # node coordinate
         thetas = np.linspace(0.0, 2.0 * np.pi, nnode, endpoint=False)
         xyz = np.array([c + R * (np.cos(t) * e1 + np.sin(t) * e2) for t in thetas])
+        # (11/18/2026, junho) Every node of a nucleated loop is
+        # unconstrained in ParaDiS (src/LoopGenerate_FCC.cc:126 is the only
+        # place the file sets a constraint).  Pinning two of them left those
+        # two stuck wherever the loop was born, outside the mesh included.
         constraints = np.zeros((nnode, 1), dtype=int)
-        constraints[[0, -1], 0] = 7
 
         # rn : [gid, lid, x, y, z, constraint]
         tags = np.array([[gid0, lid0 + i] for i in range(nnode)], dtype=int)

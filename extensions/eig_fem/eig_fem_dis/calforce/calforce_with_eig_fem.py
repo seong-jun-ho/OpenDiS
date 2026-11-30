@@ -41,14 +41,18 @@ class CalForce(CalForce_Base):
         ABAQUS_jobname = jobname_head + ABAQUS_input_filename
 
         # (08/25/2025, kyeongmi) Use wait_aba function which is located in abaqus/modules/wait_aba.py
-        wait_aba(foldername_ABAQUS, ABAQUS_jobname, num_cpus, flag_type = "stress_ready", flag_check_interval = 1)
+        # (11/17/2026, junho) ABAQUS_stress_ready.flag is our own test VUMAT's
+        # handshake.  The production VUMAT never writes it - it hands over
+        # by renaming ABAQUSworking%04d.flag - so waiting here blocks forever.
+        if state.get("_prod_protocol") is None:
+            wait_aba(foldername_ABAQUS, ABAQUS_jobname, num_cpus, flag_type = "stress_ready", flag_check_interval = 1)
         
-        ABAQUS_stress_ready = f"{foldername_ABAQUS}/ABAQUS_stress_ready.flag"
-        if os.path.exists(ABAQUS_stress_ready):
-            os.remove(ABAQUS_stress_ready)
-            print(f"remove {ABAQUS_stress_ready} file")
-        else:
-            print(f"{ABAQUS_stress_ready} does not exist after wait_aba (??)")
+            ABAQUS_stress_ready = f"{foldername_ABAQUS}/ABAQUS_stress_ready.flag"
+            if os.path.exists(ABAQUS_stress_ready):
+                os.remove(ABAQUS_stress_ready)
+                print(f"remove {ABAQUS_stress_ready} file")
+            else:
+                print(f"{ABAQUS_stress_ready} does not exist after wait_aba (??)")
         
 
         # (09/03/2025, kyeongmi) Add remote force to dislocation nodes (To be updated: UserStress function)
@@ -107,8 +111,7 @@ class CalForce(CalForce_Base):
     def CalEigstrainField(self, DM: DisNetManager, state: dict) -> dict:
         """ABAQUS 를 깨우기 전에 eigenstrain 입력이 제자리에 있는지 확인한다.
 
-        [2026-11-16] 종전에는 print 만 하는 빈 함수였고, 그래서 ABAQUS 가
-        빈 eigenstrain 으로 돌았다. 이제 세그먼트 파일은 step_write_files 가
+        (11/17/2026, junho) 세그먼트 파일은 step_write_files 가
         ABAQUS 폴더에 Data_segs.txt 로 써 두고, VUMAT 이 그것을 읽어
         sigma = sigma_old + C : (d_eps - d_eps_p) 로 쓴다.
         여기서는 그 파일이 있는지 보고 내용을 요약해 알려 준다 -
@@ -181,8 +184,13 @@ class CalForce(CalForce_Base):
         num_cpus = state.get("num_cpus")
         ABAQUS_jobname = jobname_head + ABAQUS_input_filename
 
-        # (08/18/2025, kyeongmi) Use wait_aba function which is located in abaqus/modules/wait_aba.py
-        wait_aba(foldername_ABAQUS, ABAQUS_jobname, num_cpus, flag_check_interval = 1)
+        # (11/17/2026, junho) With the production VUMAT the exchange is already done
+        # and FEMSTRESS written by the driver, so there is no
+        # ABAQUS_stress_ready.flag to wait for - that flag belongs to our
+        # own test VUMAT only.
+        if state.get("_prod_protocol") is None:
+            # (08/18/2025, kyeongmi) Use wait_aba function which is located in abaqus/modules/wait_aba.py
+            wait_aba(foldername_ABAQUS, ABAQUS_jobname, num_cpus, flag_check_interval = 1)
         
         # TODO: If stress ready, read stress from file and evaluate remote force
         #       (or read remote force directly from file?)
@@ -240,8 +248,64 @@ class CalForce(CalForce_Base):
             pass
         else: # starting from second step
             state = self.AddRemoteForce(DM, state)
+
+        # the production build averages a surface node's force
+        # from its neighbours; see average_surface_force
+        self.average_surface_force(DM, state)
     
         return state
+
+    def average_surface_force(self, DM: DisNetManager, state: dict) -> None:
+        """Replace a surface node's force with the mean of its neighbours'.
+
+        NodeForce.cc:1050-1079.  A surface node can end up with no FEM stress
+        at all -- the midpoint it shares with a neighbour falls outside the
+        mesh, so no element holds it -- and would then never move.  Production
+        fills that in from the neighbours rather than leaving it at zero.
+
+        Exact equality on 6, as the production code has it, not a bit test:
+        PINNED_NODE is 7 and FEM_DD_SURFACE_NODE is 6, and 7 & 6 is nonzero,
+        so a bit test would catch pinned nodes as well.
+
+        Writes the array, not the dict: pydis' Mobility rebuilds the dict from
+        the array (mobility_disnet.py:91-94), so the dict alone is discarded.
+        """
+        SURF = 6
+        G = DM.get_disnet(DisNet)
+
+        F = state.get("nodeforces")
+        T = state.get("nodeforcetags")
+        if F is None or T is None:
+            return
+        F = np.asarray(F, dtype=float)
+        row = {tuple(int(x) for x in t): i for i, t in enumerate(np.asarray(T))}
+
+        tags = [tuple(t) for t in G.all_nodes_tags()
+                if int(G.nodes(t).constraint) == SURF]
+        if not tags:
+            return
+
+        # read every neighbour before writing, so one surface node's new force
+        # cannot feed another's average inside the same pass
+        new = {}
+        for t in tags:
+            i = row.get(t)
+            if i is None:
+                continue
+            nbrs = [tuple(int(x) for x in n) for n in G.neighbors_tags(t)]
+            rows = [row[n] for n in nbrs if n in row]
+            if not rows:
+                continue
+            # divided by numNbrs, as :1075-1077 does, even if a neighbour had
+            # no row to contribute
+            new[i] = F[rows].sum(axis=0) / float(len(nbrs))
+
+        for i, v in new.items():
+            F[i] = v
+        state["nodeforces"] = F
+        if new:
+            print("[FEMF] %d surface node force(s) averaged from neighbours"
+                  % len(new))
 
     def PreCompute(self, DM: DisNetManager, state: dict) -> dict:
         """PreCompute: pre-compute some data for force calculation

@@ -6,3 +6,4 @@ from .mobility.mobility_with_surface import MobilityLaw
 from .surface_topology.surface_topology import Surface_Topology
 from .abaqus.run_abaqus import run_abaqus
 from .abaqus.DDM_codes import DDM_codes
+from .timeint_rmax import TimeIntegration_rmax
