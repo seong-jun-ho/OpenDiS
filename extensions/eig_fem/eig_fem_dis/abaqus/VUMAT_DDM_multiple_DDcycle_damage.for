@@ -449,7 +449,7 @@ SUBROUTINE VUMATXTRARG(&
 			!
 		ELSEIF (damage_model.eq.4.0) THEN ! Rice & Tracy void growth model. Exponential relation between void growth and triaxiality
 			! Caculate stress triaxiality
-			hydroStress=(1/3)*(StressGlobal(1,1)+StressGlobal(2,2)+StressGlobal(3,3))
+			hydroStress=(1.d0/3.d0)*(StressGlobal(1,1)+StressGlobal(2,2)+StressGlobal(3,3))
 			triaxial=(3.0*hydroStress)/Mises_New
 			IF (Mises_New.lt.1.0e-3) THEN
 				STATEOLD(iblock,33)=STATEOLD(iblock,33)

@@ -1,0 +1,56 @@
+#!/bin/bash
+#SBATCH --nodes=1
+#SBATCH --ntasks-per-node=1
+#SBATCH --partition=g1
+#SBATCH --mem=16G
+#SBATCH --time=24:00:00
+#SBATCH -o exstd.%j.out
+#SBATCH -e exstd.%j.err
+#
+# 이 예제를 Abaqus/STANDARD (UMAT_DDM_standard_damage.for = 기본 UMAT + damage VUMAT 의 손상 법칙, *Static) 로 돌립니다. run.sh 와 같은 드라이버·입력,
+# 덱만 make_standard_deck.py 로 *Static 으로 바꿉니다.  (12/15/2026, junho)
+#     N_STEP=300 sbatch run_std.sh std_quick
+# 하중: UAMP 가 창마다 DDM_STD_DU_SCALE x FEM_Du 만큼 면을 움직입니다. 기본 1.0 = 공칭 erate (12/15 부터).
+# 이 예제의 Explicit 런과 비교할 때만 0.7: Explicit 은 창당 1.75e-3 b = 0.7 x FEM_Du 만 움직였음
+# (_run_quick_imp/ss.csv 실측; 0.01 x 창당 Explicit 증분 수라 덱마다 다름).
+#     DDM_STD_DU_SCALE=0.7 N_STEP=300 sbatch run_std.sh std_vs_explicit
+export LANG=en_US.UTF-8
+source /etc/profile.d/modules.sh 2>/dev/null
+module purge 2>/dev/null
+module add compiler/2023.1.0 mpi/2021.12.1 mkl/2023.1.0 ABAQUS/2024 2>/dev/null
+export PATH=/TGM/local/bin:$PATH
+export OMP_NUM_THREADS=1
+unset SLURM_NTASKS SLURM_NPROCS SLURM_NTASKS_PER_NODE SLURM_TASKS_PER_NODE \
+      SLURM_JOB_CPUS_PER_NODE SLURM_CPUS_ON_NODE SLURM_NODELIST SLURM_JOB_NODELIST
+export MPI_LOCALNRANKS=1
+
+C=${SLURM_SUBMIT_DIR:-$(cd "$(dirname "$0")" && pwd)}
+MODE=$(cat "$C/LOAD_MODE")
+TAG=${1:-std}
+D=$C/_run_$TAG
+export N_STEP=${N_STEP:-3000}
+export ERATE=${ERATE:-1e6}
+export VUMAT_NAME=${VUMAT_NAME:-UMAT_DDM_standard_damage.for}
+export DDM_STD_K=${K:-10}
+export DDM_STD_DU_SCALE=${DDM_STD_DU_SCALE:-1.0}
+# spin: 이 예제의 Explicit VUMAT 은 소성 spin 으로 결정을 회전시킴 -> 기본 1 (검증 케이스는 0, 12/15)
+export DDM_STD_SPIN=${DDM_STD_SPIN:-1}
+TOOL=$C/../../tests/verify1_edge_dislocation_in_cylinder/make_standard_deck.py
+
+if [ -e "$D" ]; then echo "$D 가 이미 있습니다. 다른 태그를 주세요."; exit 1; fi
+mkdir -p "$D/ABAQUS"
+cp "$C/frank_read_ddm.py" "$C/frank_read_sources.data" "$D/"
+cp "$C/ABAQUS/"* "$D/ABAQUS/"
+cp "$D/ABAQUS/box.inp" "$D/ABAQUS/box_explicit.inp"
+python3 "$TOOL" "$D/ABAQUS/box_explicit.inp" "$D/ABAQUS/box.inp" 1e-4 $DDM_STD_K 1000. || exit 1
+echo "host=$(hostname)  abaqus=$(which abaqus || echo NONE)"
+echo "load=$MODE  cycles=$N_STEP  erate=$ERATE  K=$DDM_STD_K  du_scale=$DDM_STD_DU_SCALE  spin=$DDM_STD_SPIN  umat=$VUMAT_NAME  dir=$D"
+
+cd "$D"
+start=$(date +%s)
+python3 -u frank_read_ddm.py > run.log 2>&1
+echo "### exit=$?  wall=$(( $(date +%s) - start )) s"
+grep -iE 'Traceback|Abaqus Error' run.log | head -3
+
+cp ABAQUS/box.odb box_read.odb && abaqus python "$C/../extract_ss.py" box_read.odb ss.csv "$MODE" && mv box_read.odb /tmp/box_read_$$.odb && python3 "$C/../plot_ss.py" . "$MODE"
+echo "DONE $(date +%H:%M:%S)  dir=$D"

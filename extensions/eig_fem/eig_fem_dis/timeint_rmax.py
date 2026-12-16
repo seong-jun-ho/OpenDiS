@@ -57,7 +57,8 @@ class TimeIntegration_rmax:
     """Forward Euler with ParaDiS' rmax timestep control."""
 
     def __init__(self, state: dict = None, dt: float = 1.0e-12,
-                 rmax: float = None, maxdt: float = None) -> None:
+                 rmax: float = None, maxdt: float = None,
+                 include_surface: bool = False) -> None:
         state = state or {}
         self.integrator = 'EulerForward_rmax'
         self.dt = float(dt)
@@ -68,6 +69,11 @@ class TimeIntegration_rmax:
         self._oldvel = {}
         # production restarts ParaDiS every coupling cycle; see Update
         self.per_cycle_reset = bool(state.get('per_cycle_reset', True))
+        # (12/14/2026, junho) ParaDiS leaves surface nodes (constraint & 6) out of vmax and of the cut decision;
+        # they never move there.  With the mobility's surface_mode='glide' they do move, and then a surface node
+        # faster than every bulk node could travel more than rmax in one step.  include_surface=True counts the
+        # gliding surface nodes (constraint 6, not the pinned 7) like any other node.
+        self.include_surface = bool(include_surface)
 
     def Update(self, DM: DisNetManager, state: dict) -> dict:
         G = DM.get_disnet(DisNet)
@@ -92,7 +98,8 @@ class TimeIntegration_rmax:
             # surface nodes carry very high velocities by construction and
             # ParaDiS excludes them from the cut decision (the _FEM_DD block
             # in ForwardEulerIntegrator.cc)
-            if int(G.nodes(tag).constraint) & SURFACE_BITS:
+            c = int(G.nodes(tag).constraint)
+            if c & SURFACE_BITS and not (self.include_surface and c == 6):
                 continue
 
             v = np.asarray(v, dtype=float)

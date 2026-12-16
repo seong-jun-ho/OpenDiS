@@ -49,7 +49,8 @@ def _movable(G: DisNet, tag, merged_already) -> bool:
     return (_removable(G, tag) and tag not in merged_already)
 
 
-def Remesh_LengthBased(G: DisNet, params, plast_acc=None) -> None:
+def Remesh_LengthBased(G: DisNet, params, plast_acc=None,
+                       vel=None) -> None:
     """Remesh_LengthBased: coarsen below minseg, refine above maxseg
 
     Two shapes, chosen by params.interleave_coarsen_refine.
@@ -82,6 +83,9 @@ def Remesh_LengthBased(G: DisNet, params, plast_acc=None) -> None:
     algorithm and takes its own path: refine every over-long segment, then
     coarsen node by node. See _coarsen_nodes.
     """
+    if getattr(params, 'coarsen_area', False):
+        _coarsen_area(G, params, vel, plast_acc=plast_acc)
+
     if getattr(params, 'coarsen_mode', 0) == 1:
         # recycle=True: this refinement runs before any coarsening, so the
         # tag pool holds only what earlier passes freed, which exadis reuses
@@ -354,3 +358,156 @@ def _refine(G: DisNet, params, all_segments_list, recycle=False,
 
     if not G.is_sane():
         raise ValueError("Remesh_LengthBased: sanity check failed 2")
+
+
+def _coarsen_area(G: DisNet, params, vel, plast_acc=None) -> None:
+    """_coarsen_area: ParaDiS' area clause, which exadis and pydis lack
+
+    ParaDiS' MeshCoarsen (src/Remesh.cc:731) removes a 2-arm node on EITHER
+    of two tests:
+
+        (A) (area2 < areaMin2) && (darea2dt < 0.0)    flat AND shrinking
+        (B) (r1 < minSeg) || (r2 < minSeg)            an arm too short
+
+    pydis follows exadis, whose refine_coarsen (core/exadis/src/remesh.h) is
+    length-only, so only (B) is implemented, in _coarsen / _coarsen_nodes.
+    This adds (A) alone, as a pass of its own ahead of them, so the union of
+    the two passes is ParaDiS' union and the length path is left untouched.
+    Off unless params.coarsen_area is set, so every existing caller keeps the
+    behaviour it has.
+
+    Measured reason for having it: over eps 0-0.21 % of tests/cmp_frs with the
+    self force off, ParaDiS removes 145 nodes and 144 of them satisfy (A)
+    only -- (B) never fires alone -- while pydis removes 1.  The nodes a
+    missing self force leaves behind are FLAT, not SHORT: their arms run
+    40-62 b against a minseg of 25.
+
+    What this reproduces, and what it does not:
+
+    - areaMin is ParaDiS' own, Initialize.cc:567-572, which is TWO lines:
+      MIN(2*rtol*maxseg, minseg^2*sqrt(3)/4).  With a minseg given the second
+      wins, and it is the area of an equilateral triangle on minseg.
+    - area2 is Heron squared, exactly as ParaDiS writes it, and areaMin2 is
+      areaMin squared, so the test is area < areaMin.
+    - darea2dt comes from the NODE VELOCITIES by the product rule, as
+      Remesh.cc:692-722 does, not from a difference between steps.  The
+      velocities arrive from state["nodevels"]; with none the pass is skipped
+      rather than guessed at.
+    - r3 > maxseg is refused first (Remesh.cc:683): coarsening must not leave
+      an over-length segment.
+    - the glide-plane guard is CONSERVATIVE here.  The deck runs
+      enforceGlidePlanes = 1, and ParaDiS then refuses a node whose arms sit
+      on different planes, with three fuzzy exceptions (Remesh.cc:558-667).
+      Only the first -- planes within a few degrees -- and the rann one are
+      implemented; the exception that remaps each arm to its closest precise
+      plane is not.  So this removes a subset of what ParaDiS removes, never
+      a superset.
+    - the survivor is the FIRST neighbour and stays where it is, matching
+      MergeNode(node, nbr1, newPos = nbr1's position) at Remesh.cc:918.
+      ParaDiS falls back to the second neighbour when that merge fails; here
+      a frozen first neighbour simply ends the attempt.
+
+    (11/24/2026, junho)
+    """
+    if vel is None:
+        return
+    maxseg = params.maxseg
+    minseg = params.minseg
+    rtol = getattr(params, 'rtol', None)
+    if minseg is None or maxseg is None:
+        return
+    area_min = minseg * minseg * np.sqrt(3.0) / 4.0
+    if rtol is not None:
+        area_min = min(2.0 * rtol * maxseg, area_min)
+    rann = getattr(params, 'rann', 0.0) or 0.0
+
+    frozen = set()
+    removed = 0
+    for tag in list(G.all_nodes_tags()):
+        if not G.has_node(tag) or tag in frozen:
+            continue
+        if G.out_degree(tag) != 2:
+            continue
+        if G.nodes(tag).constraint != DisNode.Constraints.UNCONSTRAINED:
+            continue
+        nbrs = list(G.neighbors_tags(tag))
+        if nbrs[0] in frozen or not _removable(G, tag):
+            continue
+        v0 = vel.get(tag)
+        v1 = vel.get(nbrs[0])
+        v2 = vel.get(nbrs[1])
+        if v0 is None or v1 is None or v2 is None:
+            continue
+
+        r0 = G.nodes(tag).R.copy()
+        p1 = G.cell.closest_image(Rref=r0, R=G.nodes(nbrs[0]).R.copy())
+        p2 = G.cell.closest_image(Rref=r0, R=G.nodes(nbrs[1]).R.copy())
+        vec1, vec2 = p1 - r0, p2 - r0
+        vec3 = vec2 - vec1
+        r1 = float(np.linalg.norm(vec1))
+        r2 = float(np.linalg.norm(vec2))
+        r3 = float(np.linalg.norm(vec3))
+        if r3 > maxseg:                                   # Remesh.cc:683
+            continue
+        if not _planes_compatible(G, tag, nbrs, r1, r2, rann):
+            continue
+
+        s = 0.5 * (r1 + r2 + r3)
+        area2 = s * (s - r1) * (s - r2) * (s - r3)
+        if area2 >= area_min * area_min:
+            continue
+
+        d1, d2 = v1 - v0, v2 - v0
+        d3 = d2 - d1
+        delta = 1.0e-16
+        dr1 = float(np.dot(vec1, d1)) / (r1 + delta)
+        dr2 = float(np.dot(vec2, d2)) / (r2 + delta)
+        dr3 = float(np.dot(vec3, d3)) / (r3 + delta)
+        dsdt = 0.5 * (dr1 + dr2 + dr3)
+        darea2dt = (dsdt * (s - r1) * (s - r2) * (s - r3)
+                    + s * (dsdt - dr1) * (s - r2) * (s - r3)
+                    + s * (s - r1) * (dsdt - dr2) * (s - r3)
+                    + s * (s - r1) * (s - r2) * (dsdt - dr3))
+        if darea2dt >= 0.0:
+            continue
+
+        G.remove_two_arm_node(tag, survivor=nbrs[0], position=p1,
+                              plast_acc=plast_acc)
+        frozen.add(nbrs[0])
+        removed += 1
+
+    if removed:
+        print('    area-coarsen: removed %d' % removed)
+
+    if not G.is_sane():
+        raise ValueError("Remesh_LengthBased: sanity check failed after "
+                         "area-based coarsening")
+
+
+def _planes_compatible(G: DisNet, tag, nbrs, r1, r2, rann) -> bool:
+    """_planes_compatible: may a node with these two arms be coarsened out
+
+    ParaDiS with enforceGlidePlanes refuses to coarsen a node whose arms lie
+    on different glide planes, because removing it would move line onto a
+    plane it does not belong to (Remesh.cc:558-667).  Two of its fuzzy
+    exceptions are kept: planes within a few degrees (|n1.n2| > 0.9555, its
+    own constant), and an arm shorter than rann.
+
+    A segment with no plane normal recorded is treated as compatible, which
+    is what the rest of pydis assumes about such segments.
+    """
+    try:
+        n1 = G.segments((tag, nbrs[0])).plane_normal
+        n2 = G.segments((tag, nbrs[1])).plane_normal
+    except Exception:
+        return True
+    if n1 is None or n2 is None:
+        return True
+    n1 = np.asarray(n1, float)
+    n2 = np.asarray(n2, float)
+    a, b = np.linalg.norm(n1), np.linalg.norm(n2)
+    if a < 1.0e-12 or b < 1.0e-12:
+        return True
+    if abs(float(np.dot(n1, n2)) / (a * b)) > 0.9555:
+        return True
+    return (r1 < rann) or (r2 < rann)

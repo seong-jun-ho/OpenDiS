@@ -104,6 +104,9 @@ class SimulationDriver(SimulateNetwork):
                 self.apply_rn_check(DM, state)
                 # (11/18/2026, junho) and then throw away what has left
                 self.surface_cleanup(DM, state)
+                # (12/14/2026, junho) shearable precipitates: mobility flag onto the nodes
+                if getattr(pp, 'read_mobflag', False):
+                    self.assign_mobflags(DM, state)
             return
         if self.remote_stress != None:
             istep = state['istep']
@@ -117,6 +120,39 @@ class SimulationDriver(SimulateNetwork):
                 self.calforce.FEMRemoteStress(DM, state)
                 
         pass
+    def assign_mobflags(self, DM: DisNetManager, state: dict):
+        """Put the precipitate mobility flag (element PROPS(4), per segment) on the nodes.
+
+        Port of Kyeongmi Yeon's FEM_DD_Update_Node_Variables (ParadisStep.cc, her "#if 1" flag branch), the
+        order kept as it is:
+          1. every node starts at 0
+          2. for each FEMSTRESS row, in order, BOTH end nodes take the segment's flag -- a node on two
+             segments in different elements keeps the LAST one (order dependent, as hers)
+          3. in node order, a surface node (constraint 6) or a node still at 0 takes the mean of its
+             neighbours' values, updated in place, so later nodes see earlier results (as hers)
+        The result goes to state["node_mobflag"]; eig_fem_dis.MobilityLaw reads it.  (12/14/2026, junho)
+        """
+        pp = self.prod_protocol
+        G = DM.get_disnet(DisNet)
+        tags = [tuple(t) for t in G.all_nodes_tags()]
+        flag = {t: 0.0 for t in tags}
+        for (t1, t2), v in pp.seg_mobflag:
+            if t1 in flag:
+                flag[t1] = v
+            if t2 in flag:
+                flag[t2] = v
+        for t in tags:
+            node = G.nodes(t)
+            if int(node.constraint) == 6 or flag[t] == 0:
+                nbrs = [tuple(n) for n in G.neighbors_tags(t)]
+                flag[t] = (sum(flag.get(n, 0.0) for n in nbrs) / len(nbrs)) if nbrs else 0.0
+        state["node_mobflag"] = flag
+        on = [t for t in tags if abs(flag[t]) > 0.99]
+        xs = [float(G.nodes(t).R[0]) for t in on]
+        print("[MOB] %d segment flag(s) read, %d of %d node(s) flagged (> 0.99)%s"
+              % (len(pp.seg_mobflag), len(on), len(tags),
+                 (", flagged x in [%.1f, %.1f]" % (min(xs), max(xs))) if xs else ""))
+
     def apply_rn_check(self, DM: DisNetManager, state: dict):
         """Take back what the FEM says about each node.
 
@@ -494,6 +530,16 @@ class SimulationDriver(SimulateNetwork):
         nrm = np.linalg.norm(Sn, axis=1, keepdims=True)
         nhat = np.divide(Sn, nrm, out=np.zeros_like(Sn), where=(nrm > 0.0))
         dyad = nhat[:, :, None] * burgers[:, None, :]
+
+        # (12/01/2026, junho) optional act-volume renormalisation, so a
+        # smearing cylinder clipped by a free surface still deposits its
+        # full Burgers content.  See eig_fem_dis/volnorm.py.  Off unless
+        # the driver put a VolNorm in state["_volnorm"].
+        _vn = None if state is None else state.get("_volnorm")
+        if _vn is not None:
+            dyad, _vn_info = _vn.rescale(
+                dyad, r1, r2, r3, r4, float(state.get("EffSlip", 0.0)))
+            print("volnorm: " + _vn_info)
 
         n_moved = int((nrm > 0.0).sum())
         print("write_Dis_Segs: %d segments, %d swept a non-zero area"

@@ -16,24 +16,27 @@ endif
 all: $(LIB_PYDIS_CALFORCE)
 
 portable_math.o: portable_math.c
-	gcc -c -O3 $^
+	gcc -c -O3 -fPIC $^
 
 SegSegForce.o: SegSegForce.c portable_math.h portable_math_shim.h
-	gcc -c -O3 $(SEGSEGFORCE_FLAGS) $<
+	gcc -c -O3 -fPIC $(SEGSEGFORCE_FLAGS) $<
 
 SegSegForce_SBN1.o: SegSegForce_SBN1.c
-	gcc -c -O3 $^
+	gcc -c -O3 -fPIC $^
 
 SegSegForce_SBN1_SBA.o: SegSegForce_SBN1_SBA.c
-	gcc -c -O3 $^
+	gcc -c -O3 -fPIC $^
 
 SegmentStress.o: SegmentStress.c
-	gcc -c -O3 $^
+	gcc -c -O3 -fPIC $^
 
 StressDueToSeg.o: StressDueToSeg.c
-	gcc -c -O3 $^
+	gcc -c -O3 -fPIC $^
 
-$(LIB_PYDIS_CALFORCE): SegSegForce.o SegSegForce_SBN1.o SegSegForce_SBN1_SBA.o SegmentStress.o StressDueToSeg.o portable_math.o
+SelfForce.o: SelfForce.c
+	gcc -c -O3 -fPIC $^
+
+$(LIB_PYDIS_CALFORCE): SelfForce.o SegSegForce.o SegSegForce_SBN1.o SegSegForce_SBN1_SBA.o SegmentStress.o StressDueToSeg.o portable_math.o
 	ld -r $^ -o $@
 
 clean:

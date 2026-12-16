@@ -6,6 +6,8 @@ module and is a plain function of (network, params), so a rule can be called
 and tested without constructing a Remesh.
 """
 
+import numpy as np
+
 from ..disnet import DisNet
 from framework.disnet_manager import DisNetManager
 from .remesh_lengthbased import Remesh_LengthBased
@@ -51,6 +53,35 @@ class RemeshParams:
         #     such a segment is refined in the same call.
         # See Remesh_LengthBased for which cases each agrees with.
         self.refine_from_fresh_scan = state.get("refine_from_fresh_scan", False)
+        # ParaDiS' second coarsening clause, which exadis and therefore pydis
+        # do not have: remove a 2-arm node whose triangle with its two
+        # neighbours is flatter than an equilateral triangle on minseg AND
+        # shrinking (Remesh.cc:731, areaMin from Initialize.cc:567-572).
+        # Needs node velocities, which Remesh() now forwards from state.
+        # Default False: every existing caller keeps length-only coarsening.
+        # See _coarsen_area in remesh_lengthbased.py for what it does and does
+        # not reproduce.
+        self.coarsen_area = state.get("coarsen_area", False)
+        # Only read by the area clause: rtol for areaMin's first branch, rann
+        # for one of ParaDiS' glide-plane exceptions.
+        self.rtol = state.get("rtol", None)
+        self.rann = state.get("rann", 0.0)
+
+
+def _velocity_map(state: dict):
+    """_velocity_map: node tag -> velocity, or None when there is none yet
+
+    The mobility law leaves velocities in state["nodevels"] keyed by
+    state["nodeveltags"] (mobility_disnet.py). Only the area-based coarsening
+    reads them; it is skipped when they are absent, on the first step or with
+    a mobility that does not publish them, rather than assuming zero.
+    """
+    v = state.get("nodevels")
+    t = state.get("nodeveltags")
+    if v is None or t is None or len(v) != len(t):
+        return None
+    return {tuple(int(x) for x in tag): np.asarray(vel, float)
+            for tag, vel in zip(t, v)}
 
 
 class Remesh:
@@ -81,6 +112,7 @@ class Remesh:
         """Remesh: remesh dislocation network according to remesh_rule
         """
         G = DM.get_disnet(DisNet)
-        self.Remesh_Functions[self.remesh_rule](G, self.params,
-                                                plast_acc=state.get("plast_acc"))
+        self.Remesh_Functions[self.remesh_rule](
+            G, self.params, plast_acc=state.get("plast_acc"),
+            vel=_velocity_map(state))
         return state

@@ -25,7 +25,7 @@ class ProdProtocol:
     """Speak the production VUMAT's file and flag protocol."""
 
     def __init__(self, foldername_ABAQUS, num_cpus=1, poll=0.25, verbose=True,
-                 stress_scale=1.0e6, snapshot_dir=None):
+                 stress_scale=1.0e6, snapshot_dir=None, interp=False, read_mobflag=False):
         """stress_scale converts the VUMAT's stress unit to the DD side's.
 
         The production deck works in b and MPa (*Density 1.573e-21,
@@ -56,6 +56,20 @@ class ProdProtocol:
         self._elem_lo = None
         self._elem_hi = None
         self._elem_c = None
+        # interp=True: read the FE stress at the segment midpoint by linear
+        # interpolation between element centres (Shim's improvement 2,
+        # stress_interp.py) instead of the value of the element.  Off by
+        # default: the production MATLAB reads the element value.
+        self.interp = bool(interp)
+        # (12/14/2026, junho) read_mobflag=True: the 9th column of Output_stress is the element's PROPS(4), the
+        # mobility flag of a shearable precipitate written by the dualPhase VUMAT (Kyeongmi Yeon, 2/11/2025).
+        # Her ParaDiS carries it per segment in FEMSTRESS (column 10) and FEM_DD_Update_Node_Variables puts it on
+        # the nodes; here seg_mobflag keeps it per segment, in FEMSTRESS row order and keyed by node TAGS so it
+        # survives the surface cleanup that follows.  Off by default: the cleanup VUMATs use the same column
+        # for the activation flag.
+        self.read_mobflag = bool(read_mobflag)
+        self.elem_mobflag = {}
+        self.seg_mobflag = []
 
     # ------------------------------------------------------------ helpers
     def _p(self, name):
@@ -215,25 +229,35 @@ class ProdProtocol:
         """
         self._load_mesh()
         out = {}
+        flags = {}
         found = []
         for r in range(self.num_cpus):
             p = self._p('Output_stress%04d.txt' % (r + 1))
             if not os.path.exists(p):
                 continue
             found.append(os.path.basename(p))
-            d = np.loadtxt(p, ndmin=2)
+            try:
+                d = np.loadtxt(p, ndmin=2)
+            except ValueError:
+                d = _read_fixed_stress(p, self._say)
             if d.size:
                 nel = len(self._elem_ids) if self._elem_ids is not None else 0
                 if nel and len(d) > nel:
                     d = d[:len(d) // 2]
                 for row in d:
                     out[int(row[0])] = row[1:8].astype(float)
+                    if self.read_mobflag and len(row) > 8:
+                        flags[int(row[0])] = float(row[8])
             if self.snapshot_dir and not self._snapped and d.size:
                 self._snapshot(r)
             if truncate:
                 open(p, 'w').close()
         self._say('element stress: %d elements from %s'
                   % (len(out), ', '.join(found) if found else '(no file)'))
+        if self.read_mobflag:
+            self.elem_mobflag = flags
+            self._say('mobility flag (Output_stress column 9): %d of %d elements nonzero'
+                      % (sum(1 for v in flags.values() if v != 0.0), len(flags)))
         return out
 
     def _snapshot(self, rank):
@@ -392,7 +416,23 @@ class ProdProtocol:
         mid = 0.5 * (pos[ids[:, 0]] + pos[ids[:, 1]])
 
         link = self.read_link_table()
+        s_interp = None
+        if self.interp and elem_stress:
+            from .stress_interp import interp_stress
+            have = [i for i, e in enumerate(self._elem_ids) if int(e) in elem_stress]
+            cen = self._elem_c[have]
+            val = np.array([elem_stress[int(self._elem_ids[i])][:6] for i in have])
+            s_interp, n_out = interp_stress(mid, cen, val)
+            self._say('stress interpolation: %d midpoints, %d outside the hull of '
+                      'the centres, %d fell back to the element value'
+                      % (len(mid), n_out, int(np.isnan(s_interp[:, 0]).sum())))
         self.seg_element = {}
+        self.seg_mobflag = []
+        tags = np.asarray(data['nodes']['tags'], dtype=int).reshape(-1, 2) if self.read_mobflag else None
+        # (12/14/2026, junho) diagnostic: do segments that touch a surface node (constraint 6) get FE stress?
+        con = np.asarray(data['nodes']['constraints'], dtype=int).reshape(-1)
+        surf_seg = [(con[ids[i, 0]] == 6) or (con[ids[i, 1]] == 6) for i in range(len(ids))]
+        ns_all = sum(surf_seg); ns_written = ns_unplaced = ns_miss = 0
         nmiss = 0
         nunplaced = 0
         nrev = 0
@@ -413,6 +453,7 @@ class ProdProtocol:
                         nrev += 1
                     nunplaced += 1
                     self._link_unplaced += 1
+                    ns_unplaced += surf_seg[i]
                     continue
                 s = elem_stress.get(e)
                 if s is None:
@@ -420,8 +461,12 @@ class ProdProtocol:
                     # writing zeros for it
                     # (generate_postprocessing_data12_cleanup_vec.m:505, 525)
                     nmiss += 1
+                    ns_miss += surf_seg[i]
                     continue
+                ns_written += surf_seg[i]
                 sig = s[:6] * self.stress_scale
+                if s_interp is not None and np.isfinite(s_interp[i]).all():
+                    sig = s_interp[i] * self.stress_scale
                 temp = s[6] if len(s) > 6 else 0.0
                 # columns: n1 n2 | sigma(6) | temperature
                 # the last column is TEMPNEW, not a flag - production writes
@@ -429,6 +474,11 @@ class ProdProtocol:
                 f.write('%06d %06d ' % (ids[i, 0], ids[i, 1])
                         + ' '.join('%.8e' % v for v in sig)
                         + ' %.4e\n' % temp)
+                if self.read_mobflag:
+                    # the element the VUMAT placed this segment in (Output_link), as her MATLAB data15 does;
+                    # only segments that get a FEMSTRESS row, the rows her ParaDiS reads
+                    self.seg_mobflag.append(((tuple(tags[ids[i, 0]]), tuple(tags[ids[i, 1]])),
+                                             self.elem_mobflag.get(int(e), 0.0)))
         # Keep the first FEMSTRESS that actually carries stresses.  The
         # very first exchange has none: the VUMAT has not written
         # Output_stress yet, so every segment comes back unplaced and the
@@ -442,6 +492,9 @@ class ProdProtocol:
             shutil.copy2(path,
                          os.path.join(self.snapshot_dir, 'FEMSTRESS.first'))
             self._fs_snapped = True
+        if ns_all:
+            self._say('FEMSTRESS surface segments (an end with constraint 6): %d, %d written, %d not placed by the '
+                      'VUMAT, %d placed but no stress' % (ns_all, ns_written, ns_unplaced, ns_miss))
         self._say('FEMSTRESS: %d segments, %d written, '
                   '%d not placed by the VUMAT (%d since the start), '
                   '%d placed but the element had no stress, '
@@ -472,7 +525,10 @@ class ProdProtocol:
             p = self._p('Surface_stress%04d.txt' % (r + 1))
             if not os.path.exists(p):
                 continue
-            d = np.loadtxt(p, ndmin=2)
+            try:
+                d = np.loadtxt(p, ndmin=2)
+            except ValueError:
+                d = _read_fixed_stress(p, self._say)
             if d.size:
                 for row in d:
                     rows[int(row[0])] = row[1:7].astype(float)
@@ -506,3 +562,31 @@ class ProdProtocol:
             return int(self._elem_ids[idx[0]])
         j = int(np.argmin(np.sum((self._elem_c - p) ** 2, axis=1)))
         return int(self._elem_ids[j])
+
+
+def _read_fixed_stress(path, say=print):
+    """Fixed-width read of Output_stress (I8 + 7 x E16.8), for rows np.loadtxt rejects.
+    A field of asterisks (exponent below -99 does not fit E16.8) becomes 0 when the rest of the
+    row is underflow (< 1e-6 MPa); anything else raises.  patch_stress_reader.py, 12/07."""
+    rows, nfix = [], 0
+    with open(path) as f:
+        for ln in f:
+            ln = ln.rstrip('\n')
+            if not ln.strip():
+                continue
+            vals, bad = [float(ln[:8])], []
+            for k in range((len(ln) - 8) // 16):
+                fld = ln[8 + 16 * k:24 + 16 * k]
+                if '*' in fld:
+                    bad.append(k)
+                    vals.append(0.0)
+                else:
+                    vals.append(float(fld))
+            if bad:
+                if max(abs(v) for v in vals[1:]) > 1e-6:
+                    raise ValueError('unreadable stress field in %s: %s' % (path, ln))
+                nfix += 1
+            rows.append(vals)
+    say('element stress: %s needed the fixed-width read, %d rows with underflow fields set to 0'
+        % (path, nfix))
+    return np.array(rows, ndmin=2)

@@ -1,0 +1,55 @@
+#!/bin/bash
+#SBATCH --nodes=1
+#SBATCH --ntasks-per-node=1
+#SBATCH --partition=g1
+#SBATCH --mem=16G
+#SBATCH --time=24:00:00
+#SBATCH -o ex.%j.out
+#SBATCH -e ex.%j.err
+#
+# 예제 실행: 이 폴더 안에서
+# 예제 03: 핵생성 켠 단축 인장.  고정된 전위 하나 + 핵생성.
+#     sbatch run.sh [태그]                 # 500 사이클 (n001 에서 8.4 분 실측)
+#     bash run.sh [태그]                   # Slurm 없이 이 셸에서
+# 결과: _run_<태그>/  (run.log, nuc_history.csv, output/, ABAQUS/box.odb, ss.csv, ss.png)
+#
+# TGM 전용 두 줄(module, /TGM/local/bin)은 다른 서버에서 바꾸세요.
+export LANG=en_US.UTF-8
+source /etc/profile.d/modules.sh 2>/dev/null
+module purge 2>/dev/null
+module add compiler/2023.1.0 mpi/2021.12.1 mkl/2023.1.0 ABAQUS/2024 2>/dev/null
+export PATH=/TGM/local/bin:$PATH
+export OMP_NUM_THREADS=1
+unset SLURM_NTASKS SLURM_NPROCS SLURM_NTASKS_PER_NODE SLURM_TASKS_PER_NODE \
+      SLURM_JOB_CPUS_PER_NODE SLURM_CPUS_ON_NODE SLURM_NODELIST SLURM_JOB_NODELIST
+export MPI_LOCALNRANKS=1
+
+C=${SLURM_SUBMIT_DIR:-$(cd "$(dirname "$0")" && pwd)}
+MODE=$(cat "$C/LOAD_MODE")                 # tension, compression, shear
+TAG=${1:-run}
+D=$C/_run_$TAG
+export N_STEP=${N_STEP:-500}               # DD 사이클 수
+export ERATE=${ERATE:-1.5e8}                # 변형률 속도 (1/s)
+# 이 예제는 원래 방식(IMPROVED=0)이 기본입니다.  개선판(Cai 분포)은 VUMAT 이 "전위가 있는 요소"(SDV14)를
+# 컷 4a = 1600 b 안 전부로 잡아 1000 b 상자의 표면 요소가 모두 핵생성 금지가 됩니다(원래 방식은 200 b).
+export IMPROVED=${IMPROVED:-0}
+
+if [ -e "$D" ]; then echo "$D 가 이미 있습니다. 다른 태그를 주세요."; exit 1; fi
+mkdir -p "$D/ABAQUS"
+cp "$C/nucleation_ddm.py" "$C/one_pinned_dislocation.data" "$D/"
+cp "$C/ABAQUS/"* "$D/ABAQUS/"
+echo "host=$(hostname)  abaqus=$(which abaqus || echo NONE)"
+echo "load=$MODE  cycles=$N_STEP  erate=$ERATE  dir=$D"
+
+cd "$D"
+start=$(date +%s)
+python3 -u nucleation_ddm.py > run.log 2>&1
+echo "### exit=$?  wall=$(( $(date +%s) - start )) s"
+grep -iE 'Traceback|Abaqus Error' run.log | head -3
+
+# 응력-변형률: odb 에서 뽑아 그림까지
+# 끝난 직후엔 odb 에 .lck 가 남아 있을 수 있어 사본에서 읽습니다
+cp ABAQUS/box.odb box_read.odb && abaqus python "$C/../extract_ss.py" box_read.odb ss.csv "$MODE" && rm -f box_read.odb && python3 "$C/../plot_ss.py" . "$MODE"
+# 핵생성 요약: 사이클마다 판정값(max RSS*SCF, totalR)과 실제 핵생성
+python3 "$C/../nuc_summary.py" .
+echo "DONE $(date +%H:%M:%S)  dir=$D"
