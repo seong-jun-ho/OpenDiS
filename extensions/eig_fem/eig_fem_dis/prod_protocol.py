@@ -411,6 +411,14 @@ class ProdProtocol:
             open(p, 'w').close()
         return tbl
 
+    def inside_mesh(self):
+        """InsideMesh of this job's elements (inside_mesh.py), made once.  (12/17/2026, junho)"""
+        if getattr(self, '_inside', None) is None:
+            from .inside_mesh import InsideMesh
+            d = np.loadtxt(self._p('OriginalCoordNodes.txt'), ndmin=2)
+            self._inside = InsideMesh(d[:, 1:25].reshape(len(d), 8, 3))
+        return self._inside
+
     def link_from_mesh(self, DM):
         """{(n1, n2): element holding the segment's midpoint}, searched here, for the DD steps of a window between
         two exchanges (N_DD): the VUMAT's own table only knows the segments it was sent.  A midpoint outside the

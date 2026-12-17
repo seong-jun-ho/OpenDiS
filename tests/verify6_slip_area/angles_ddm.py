@@ -48,9 +48,29 @@ for a in ANG:
 t = np.radians(30); m = D*(np.cos(t)*e1 + np.sin(t)*e2); h = 0.5*L*e1
 cases.append(('one end fixed, other 30 deg', centre-h, centre+h, centre-h, centre+h+m, 0.5*L*D*np.sin(t)))
 
+
+def area_in_box(poly):
+    """area of a flat polygon inside the box, clipped plane by plane (nothing to do with inside_mesh.py)"""
+    p = [np.array(q, float) for q in poly]
+    for k in range(3):
+        for s in (1, -1):
+            out = []
+            for i in range(len(p)):
+                a, c = p[i], p[(i+1) % len(p)]; da, dc = 0.5*BOX - s*a[k], 0.5*BOX - s*c[k]
+                if da >= 0: out.append(a)
+                if da*dc < 0: out.append(a + (c-a)*da/(da-dc))
+            p = out
+            if len(p) < 3: return 0.0
+    return 0.5*np.linalg.norm(sum(np.cross(p[i]-p[0], p[(i+1) % len(p)]-p[0]) for i in range(1, len(p)-1)))
+
+
+whole = [c[5] for c in cases]                         # CENTRE='500 0 0' puts every case across a face
+cases = [(*c[:5], area_in_box((c[1], c[2], c[4], c[3]))) for c in cases]
+print('inside / whole area:', ' '.join('%.4f' % (c[5]/w) for c, w in zip(cases, whole)))
+
 drv = object.__new__(SimulationDriver)
 state = {'dt_FEM_each_step': T_WIN, 'EffSlip': CUT}
-drv._seg_snap = None; drv._nuc_tags = set()
+drv._seg_snap = None; drv._nuc_tags = set(); drv._win_rows = []
 OLD = os.environ.get('OLD_WAY', '0') == '1'
 if OLD:                                              # only here: the code itself has no such option any more
     def unit_dyad(r1, r2, r3, r4, b):
@@ -58,6 +78,7 @@ if OLD:                                              # only here: the code itsel
         return np.divide(Sn, m, out=np.zeros_like(Sn), where=m > 0)[:, :, None] * b[:, None, :]
     topo_slip.area_dyad = unit_dyad
 pp = ProdProtocol('ABAQUS', num_cpus=1, verbose=False)
+drv.prod_protocol = pp                                # so that the part outside the specimen is cut, as in a run
 pp.init_flags()
 open('ABAQUS/FEM_deltaU.txt', 'w').write('2 0.0\n')
 log = open('abaqus.out', 'w')

@@ -619,6 +619,21 @@ class SimulationDriver(SimulateNetwork):
                     edyad, e1, e2, e3, e4, float(state.get("EffSlip", 0.0)))
             dyad = np.zeros_like(dyad)
             print(einfo)
+        # (12/17/2026, junho) only the area swept inside the specimen is slip of the specimen: a node can pass the
+        # surface within a step, and that part used to be put into the elements inside as well.  inside_mesh.py
+        pp = getattr(self, 'prod_protocol', None)
+        if pp is not None:
+            q = (r1, r2, r3, r4, dyad) if extra is None else (e1, e2, e3, e4, edyad)
+            f = pp.inside_mesh().fraction(*q[:4])
+            if (f < 1.0).any():
+                A = np.linalg.norm(swept_area_vector(*q[:4]), axis=1)
+                print("inside_mesh: %d of %d rows leave the specimen; %.2f %% of the swept area is outside, not sent"
+                      % ((f < 1.0).sum(), len(f), 100.0*(A*(1.0 - f)).sum()/max(A.sum(), 1e-300)))
+                if extra is None:
+                    dyad = dyad * f[:, None, None]
+                else:
+                    edyad = edyad * f[:, None, None]
+
         if keep_only:
             # (12/17) N_DD: not the window's last step.  Keep this step's slip as rows; nothing is written.
             m = (e1, e2, e3, e4, edyad) if extra is not None else (r1, r2, r3, r4, dyad)
