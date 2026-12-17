@@ -25,6 +25,12 @@ unset SLURM_NTASKS SLURM_NPROCS SLURM_NTASKS_PER_NODE SLURM_TASKS_PER_NODE \
 export MPI_LOCALNRANKS=1
 
 C=${SLURM_SUBMIT_DIR:-$(cd "$(dirname "$0")" && pwd)}
+# 어느 ABAQUS 로 돌릴지 (12/17/2026): SOLVER=exp (기본, Explicit + VUMAT) 또는 SOLVER=std (Standard + UMAT)
+case "${SOLVER:-exp}" in
+  exp|vumat) ;;
+  std|umat) exec bash "$C/run_std.sh" "$@" ;;
+  *) echo "SOLVER 는 exp 또는 std 입니다 (지금: $SOLVER)"; exit 1 ;;
+esac
 MODE=$(cat "$C/LOAD_MODE")                 # tension, compression, shear
 TAG=${1:-run}
 D=$C/_run_$TAG

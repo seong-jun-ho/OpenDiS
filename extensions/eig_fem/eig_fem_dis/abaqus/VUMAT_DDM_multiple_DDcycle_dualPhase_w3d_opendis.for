@@ -1048,6 +1048,12 @@ SUBROUTINE vucharlength(&
 	INTEGER :: n_k2d
 	CHARACTER(LEN=64) :: v_k2d
 	INTEGER, DIMENSION (nblock):: element_within
+	! --- nucleation-block radius separate from the deposit cut (make_nucblock.py, 12/17/2026) ---
+	DOUBLE PRECISION, SAVE :: r_nucblk = -1.d0   ! < 0: a = EffSlip/ratio_ker
+	DOUBLE PRECISION :: r_nb
+	INTEGER, DIMENSION (nblock):: element_nucblk
+	INTEGER :: n_nbr
+	CHARACTER(LEN=64) :: v_nbr
 	! DOUBLE PRECISION, DIMENSION(n_segment_max,3):: swept_normal, swept_center
 	! DOUBLE PRECISION, DIMENSION(n_segment_max,3):: xx1, xx2, xx3, xx4, xx5, xx6, xx7, xx8
 	DOUBLE PRECISION, DIMENSION(n_segment_max,3):: dw_p
@@ -1102,6 +1108,7 @@ SUBROUTINE vucharlength(&
 		STATEOLD(iBlock,28)=0! domega(2)=domega(13) half
 		STATEOLD(iBlock,29)=0! domega(3)=domega(23) half
 		element_within(iBlock)=0
+		element_nucblk(iBlock)=0
 		Element_id(iBlock)=jElem(iBlock)
 	END DO
 	!
@@ -1160,6 +1167,9 @@ SUBROUTINE vucharlength(&
 			IF (n_k2d.GT.0) READ(v_k2d,*) k2d
 			WRITE(*,*) 'vucharlength w3d: DDM_KERNEL_2D =', k2d
 			WRITE(*,*) 'vucharlength w3d: DDM_KERNEL_RATIO =', ratio_ker, ' EffSlip =', EffSlip, ' elements =', num_elements
+			CALL GET_ENVIRONMENT_VARIABLE('DDM_NUC_BLOCK_R', v_nbr, n_nbr)
+			IF (n_nbr.GT.0) READ(v_nbr,*) r_nucblk
+			WRITE(*,*) 'vucharlength w3d: DDM_NUC_BLOCK_R =', r_nucblk, ' (< 0: a)'
 			ALLOCATE(sl_cen(num_elements,3), sl_vol(num_elements), sl_vsel(n_segment_max))
 			DO sl_e=1, num_elements
 				DO sl_k=1,3
@@ -1173,6 +1183,8 @@ SUBROUTINE vucharlength(&
 			sl_init=.TRUE.
 		END IF
 		ak_ker=EffSlip/ratio_ker
+		r_nb=r_nucblk
+		IF (r_nb.LT.0.d0) r_nb=ak_ker
 		IF (totalTime.NE.sl_time) THEN
 			sl_vsel(1:max(n_segment,1))=-1.d0
 			sl_time=totalTime
@@ -1279,6 +1291,7 @@ SUBROUTINE vucharlength(&
 				END IF
 				STATEOLD(iblock,14)=1
 				element_within(iBlock)=1
+				IF (temp_rn_r.LE.r_nb) element_nucblk(iBlock)=1   ! make_nucblock.py
 				!
 				IF(temp_omega/=0) THEN
 					STATEOLD(iBlock,15)=STATEOLD(iBlock,15)+de_p(i_segment,1)*wker/temp_omega! dstranp(1)=dstranp(11)
@@ -1314,6 +1327,9 @@ SUBROUTINE vucharlength(&
 			+STATEOLD(iBlock,16)*STATEOLD(iBlock,16)+STATEOLD(iBlock,17)*STATEOLD(iBlock,17)&
 			+2.0*STATEOLD(iBlock,18)*STATEOLD(iBlock,18)+2.0*STATEOLD(iBlock,19)*STATEOLD(iBlock,19)&
 			+2.0*STATEOLD(iBlock,20)*STATEOLD(iBlock,20))/3.0)
+		END IF
+		IF (element_within(iBlock).EQ.1 .AND. element_nucblk(iBlock).EQ.0) THEN
+			STATEOLD(iblock,14)=2   ! deposit only: Surface_stress blocks SDV14 = 1 only (make_nucblock.py)
 		END IF
 	END DO
 	DO iBlock = 1, nblock

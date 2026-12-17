@@ -25,14 +25,18 @@ unset SLURM_NTASKS SLURM_NPROCS SLURM_NTASKS_PER_NODE SLURM_TASKS_PER_NODE \
 export MPI_LOCALNRANKS=1
 
 C=${SLURM_SUBMIT_DIR:-$(cd "$(dirname "$0")" && pwd)}
+# 어느 ABAQUS 로 돌릴지 (12/17/2026): SOLVER=exp (기본, Explicit + VUMAT) 또는 SOLVER=std (Standard + UMAT)
+case "${SOLVER:-exp}" in
+  exp|vumat) ;;
+  std|umat) exec bash "$C/run_std.sh" "$@" ;;
+  *) echo "SOLVER 는 exp 또는 std 입니다 (지금: $SOLVER)"; exit 1 ;;
+esac
 MODE=$(cat "$C/LOAD_MODE")                 # tension, compression, shear
 TAG=${1:-run}
 D=$C/_run_$TAG
 export N_STEP=${N_STEP:-500}               # DD 사이클 수
 export ERATE=${ERATE:-1.5e8}                # 변형률 속도 (1/s)
-# 이 예제는 원래 방식(IMPROVED=0)이 기본입니다.  개선판(Cai 분포)은 VUMAT 이 "전위가 있는 요소"(SDV14)를
-# 컷 4a = 1600 b 안 전부로 잡아 1000 b 상자의 표면 요소가 모두 핵생성 금지가 됩니다(원래 방식은 200 b).
-export IMPROVED=${IMPROVED:-0}
+export IMPROVED=${IMPROVED:-1}              # 0 = 원래 방식. (12/17) 개선판도 핵생성이 됨: 금지 반경을 a = 400 b 로 분리
 
 if [ -e "$D" ]; then echo "$D 가 이미 있습니다. 다른 태그를 주세요."; exit 1; fi
 mkdir -p "$D/ABAQUS"

@@ -16,7 +16,7 @@ OpenDiS(pydis) 전위 동역학에 ABAQUS/Explicit FE(VUMAT)를 결합한 연구
 |---|---|
 | `01_uniaxial_tension_frank_read` | Frank-Read 소스, 단축 인장. 전위가 이동도로 스스로 움직임. 응력–변형률, 전위 밀도 |
 | `02_simple_shear_frank_read` | 같은 소스, 단순 전단 |
-| `03_nucleation_tension` | 핵생성 켬. 고정된 전위 하나만 넣고 빠르게 당겨 표면에서 루프가 생기는지 확인 (원래 방식이 기본) |
+| `03_nucleation_tension` | 핵생성 켬. 고정된 전위 하나만 넣고 빠르게 당겨 표면에서 루프가 생기는지 확인 |
 
 각 폴더에서 `sbatch run.sh <태그>` 한 줄이면 돌고, 끝나면 그림·csv 가 나옵니다. 자세한 건 `examples_ddm/README.md`.
 해석해와 맞추는 검증(전위 쌍의 힘, 파일업 등)은 예제와 겹치지 않게 `tests/verify1_…`–`verify5_…` 에만 있습니다(6절, 부록).
@@ -87,12 +87,17 @@ examples_ddm/                     처음 돌려 보는 예제 3개 (인장, 전�
 필요한 것: Linux, Python 3 (검증은 3.10 + numpy 1.22 + scipy 1.8), gcc, ABAQUS/Explicit + Intel Fortran(검증은 ABAQUS 2024), Slurm.
 
 ```bash
-cd OpenDiS_DDM_20261209
+# git 에서 받을 때 (graph, ctypesgen 이 서브모듈이라 이 줄이 없으면 import 가 안 됩니다)
+git clone -b ddm-standard-umat https://github.com/seong-jun-ho/OpenDiS.git && cd OpenDiS
+git submodule update --init core/pydis/python/pydis/graph core/pydis/python/ctypesgen
+# zip 으로 받았으면: cd OpenDiS_DDM_20261209
 bash build_pydis.sh        # lib/libpydis.so 와 lib/pydis_lib.py 를 만들고 import 를 확인
 python3 extensions/eig_fem/eig_fem_dis/stress_interp.py   # 보간 자체 시험 (오차 1e-13 대)
 ```
 
 ExaDiS(`core/exadis`)는 DDM 에 필요 없어 넣지 않았습니다.
+
+git 에는 예제(`examples_ddm/`)와 검증 ②·⑥ 의 입력만 들어 있습니다. 검증 ①③④⑤ 의 메쉬(파일 하나가 20–64 MB)와 규장 선배 기준 csv(`tests/shim_common/shim_csv/`)는 배포 zip 에 있습니다. 필요하면 zip 의 같은 경로에서 복사하세요.
 
 ---
 
@@ -106,13 +111,57 @@ bash post_case.sh <1-5> <before|after>    # 끝난 뒤 3절 표의 숫자
 
 ---
 
+## 5-1. ABAQUS 고르기: Explicit(VUMAT) 또는 Standard(UMAT)
+
+런마다 `SOLVER` 로 고릅니다. 안 주면 Explicit 입니다.
+
+```bash
+SOLVER=std sbatch run.sh <태그>          # examples_ddm/ 의 예제
+SOLVER=std bash run_case.sh 3 after      # 검증 케이스 (결과는 _run_<태그>_std/)
+SOLVER=std bash post_case.sh 3 after
+```
+
+| | `SOLVER=exp` (기본) | `SOLVER=std` |
+|---|---|---|
+| 계산 | `*Dynamic, Explicit` + VUMAT | `*Static` + UMAT (덱은 `make_standard_deck.py` 가 자동으로 바꿈) |
+| 응력 | 관성 때문에 진동함. 정지 구간을 평균해서 읽음 | 창마다 평형. 진동 없음 |
+| 하중 | 창마다 `FEM_Du` 전부가 아니라 일부만 움직임(예제 01 은 0.7 배, 덱마다 다름) | 창마다 `FEM_Du` 그대로 |
+| 손상 | 됨 | 됨 (`UMAT_DDM_standard_damage.for`) |
+| 석출물(dualPhase), 압입(indent) | 됨 | 없음 |
+| 중간부터 다시 시작 | 이 트리에서는 시험 안 함 | 안 됨 |
+
+- **Standard 가 나은 경우:** 하중이 느린(준정적) 런, 응력 값 자체나 해석해와의 비교가 중요한 런, 진동이 커지는 런.
+- **Explicit 이 나은 경우:** 석출물·압입, 손상으로 요소가 많이 무너지는 런, 실제로 관성이 중요한 런, 예전 Explicit 결과와 비교하는 런.
+- **속도는 케이스마다 다릅니다.** 같은 노드에서 쟀을 때 예제 01 은 비슷했고, 예제 04(손상, 300 사이클)는 Explicit 이 832–866 초, Standard 가 1976 초였습니다. 긴 런은 20–50 사이클만 둘 다 돌려 보고 고르세요.
+- 서로 비교할 런끼리는 같은 쪽으로 맞추세요. 하중과 진동이 달라 값이 조금씩 다릅니다.
+
+---
+
+## 5-2. N_DD: ABAQUS 한 창에 DD 를 여러 스텝
+
+ParaDiS DDM 의 `N_DD` 와 같습니다. `N_DD=5 sbatch run.sh <태그>` 처럼 주고, 기본은 1(매 스텝 ABAQUS)입니다. `N_STEP` 은 DD 스텝 수입니다.
+
+- `N_DD=auto` 는 ParaDiS 의 식 `N_DD = round(L_elem / (2 rmax))` 입니다. 한 창 동안 전위가 슬립을 퍼뜨리는 폭의 1/4 넘게 못 가게 하는 값입니다(개선판은 폭 a = 400 b, rmax 20 b → 5).
+- 첫 창은 항상 1 스텝입니다(ABAQUS 응력이 아직 없음, ParaDiS 와 같음).
+- 창 안에서는 FE 응력장이 그대로지만, **세그먼트가 움직인 자리에서 매 스텝 다시 읽습니다**(ParaDiS 는 세그먼트마다 받은 값을 계속 씁니다).
+- 창 동안의 슬립은 스텝마다 줄로 모아 `Data_segs.txt` 앞쪽에 적고, 하중은 그 스텝들의 시간을 합쳐서 당깁니다. 표면 밖 노드 정리는 창마다 한 번입니다.
+- 핵생성은 스텝마다 판정하되, 창 안에서 루프가 하나 생기면 응력이 갱신될 때까지 쉽니다.
+- **기본이 1 인 이유 (12/17 실측, 예제 01, 10⁷ /s, Standard, 501 스텝).** N_DD > 1 은 빠르지만 소성이 커지면 응력이 한쪽으로 낮아집니다. 같은 설정의 N_DD = 1 런끼리 흩어지는 폭은 ±1.5 % 안이었습니다.
+
+| N_DD | 속도 | 응력 차이, ε 0.4 % | 0.5 % | 0.6 % | 0.7 % | 0.79 % |
+|---|---|---|---|---|---|---|
+| 5 | 3.6 배 | −0.3 % | −1.5 % | −2.2 % | −3.3 % | −4.0 % |
+| 10 | 4.7 배 | −0.1 % | −1.5 % | −3.4 % | −5.0 % | −6.4 % |
+
+---
+
 ## 6. 꼭 알아야 할 것
 
-1. **첫 ABAQUS 창에서는 슬립이 빠집니다.** 결합의 첫 창에서는 VUMAT 이 세그먼트를 요소에 배치하지 못해(run.log `FEMSTRESS: N segments, 0 written, N not placed`), 그 창에서 한 이동의 슬립이 통째로 빠집니다.
-   - `PRE_STEPS=1`: 처음에 움직이지 않는 스텝을 하나 둡니다.
-   - `X0_IN=1`: 표면에서 들어올 전위를 원통 밖이 아니라 표면 5 b 안쪽에서 기다리게 합니다.
-   - ②④⑤ 는 켰습니다. ④ 는 끄면 첫 이동(반경 1 → 100 b)의 슬립이 빠져 루프 중심 쪽 응력이 처집니다(개선판, r < 700 b 의 rms 오차 7.27 → 0.86 MPa).
-   - 이동도로 움직이는 런(예제 01·02)은 첫 스텝 이동이 작아 영향이 작습니다.
+1. **첫 스텝의 슬립 (12/17 고침).** 12/17 이전 코드에서는 첫 스텝의 슬립과 하중이 ABAQUS 에 들어가지 않았습니다.
+   - ABAQUS 는 첫 증분에서 계산하기 전에 먼저 차례를 넘기고 첫 `Data_segs.txt` 를 기다립니다. 예전 코드는 이 신호를 "첫 창이 끝났다" 로 읽어, 다음 스텝이 파일을 덮어썼습니다.
+   - 지금은 첫 스텝 전에 그 차례를 한 번 기다립니다(`sim_eig_fem_dis.py` 의 `step_begin`, `DDM_Linux_v0.m` 이 루프 전에 하는 것과 같음).
+   - `PRE_STEPS=1` (처음에 움직이지 않는 스텝 하나) 은 그때의 우회 방법입니다. 예전 런의 명령을 그대로 남기려고 두었고, 지금 코드에는 필요하지 않습니다.
+   - `X0_IN=1` 은 별개입니다. 표면에서 들어올 전위를 원통 밖이 아니라 표면 5 b 안쪽에서 기다리게 합니다(⑤).
 2. **선형 이론과 비교할 때는 `nlgeom=NO` + `_nospin` VUMAT 을 쓰세요.** 덱 기본은 `*Step, nlgeom=YES` 이고, VUMAT 은 받은 슬립의 소성 spin 만큼 결정 좌표계를 돌립니다.
    - 한 면에 슬립이 수십 b 넘게 쌓이면(⑤ Stroh, 100 b), 둘 다 선형 이론에 없는 항을 만듭니다. 꼬리 전위 힘이 기준 −160 대신 −385 MPa 로 나왔습니다.
    - ⑤ 최종 런은 `ABQ_DIR=ABAQUS_nl0`(nlgeom=NO 덱)과 `VUMAT_NAME=..._nospin.for` 를 썼습니다.
@@ -123,11 +172,10 @@ bash post_case.sh <1-5> <before|after>    # 끝난 뒤 3절 표의 숫자
    - `run*.sh` 의 `module add compiler/2023.1.0 mpi/2021.12.1 mkl/2023.1.0 ABAQUS/2024`, `export PATH=/TGM/local/bin:$PATH` 두 줄은 환경에 맞게 바꾸세요.
    - 작업 폴더 경로는 `sbatch` 를 부른 폴더(`$SLURM_SUBMIT_DIR`)입니다. **`sbatch` 는 각 케이스·예제 폴더 안에서 실행하세요**(`run_case.sh` 는 알아서 들어갑니다).
    - TGM Slurm 은 메모리를 따로 안 주면 노드 메모리 전체를 잡습니다. `--mem=16G` 를 붙이세요(예제 `run.sh` 에는 들어 있음).
-5. **개선판에서는 핵생성 금지 영역이 4a 로 넓어집니다.** VUMAT 은 전위 세그먼트에서 `EffSlip` 안에 있는 요소를 SDV14 = 1 로 표시하고(움직였는지와 무관), 그 표면 요소에는 응력 대신 1.0 을 써서 핵생성을 막습니다.
-   - 이 반경 `EffSlip` 이 원래 방식은 200 b 인데 개선판(`_w3d`)은 컷 4a = 1600 b 입니다.
-   - 1000 b 상자에 전위가 하나라도 있으면 표면 요소 전부가 금지돼 핵생성이 0 이 됩니다. 예제 03(핵생성)을 개선판으로 돌렸을 때 SurfaceStress 가 전부 1.0 이었습니다.
-   - 그래서 예제 03 은 원래 방식이 기본입니다. **핵생성을 개선판과 함께 쓰려면 이 반경을 a 로 둘지 정해야 합니다**(VUMAT 수정 필요, 아직 안 함).
-   - 반대로 핵생성 루프가 FEM 에 까는 소성변형 총량은 개선판이 정확합니다. 루프 하나를 강제로 넣고 odb 에서 εᵖ = LE − C⁻¹:σ 를 부피적분해 b·A_loop 과 비교했습니다(`tests/test26_nuc_fem`).
+5. **핵생성 금지 영역 (12/17 고침).** FEM 쪽은 전위 세그먼트 가까이의 요소를 SDV14 = 1 로 표시하고(움직였는지와 무관), 그 표면 요소에는 응력 대신 1.0 을 써서 핵생성을 막습니다. 자리를 기억하는 기능은 없고, 전위가 떠나면 다시 열립니다.
+   - 12/17 이전 개선판은 이 반경이 슬립을 뿌리는 컷 4a = 1600 b 와 같아서, 1000 b 상자에 전위가 하나라도 있으면 핵생성이 0 이 됐습니다.
+   - 지금은 a(= 400 b) 안만 막습니다. 나머지 컷 안은 SDV14 = 2 이고 핵생성이 됩니다(`make_nucblock.py`, ParaDiS 쪽 `mk_nucblk.py` 를 옮긴 것). 다른 반경은 `DDM_NUC_BLOCK_R` (b). 슬립을 넣는 방식은 그대로입니다.
+   - 핵생성 루프가 FEM 에 까는 소성변형 총량은 개선판이 정확합니다. 루프 하나를 강제로 넣고 odb 에서 εᵖ = LE − C⁻¹:σ 를 부피적분해 b·A_loop 과 비교했습니다(`tests/test26_nuc_fem`).
      - 원래 방식은 요소를 통째로 집어 정수 개로 양자화됩니다. 0.956–1.324 배로, 루프 크기·격자 위치·표면 거리에 따라 달라집니다(R 50 b 에서 1.32 배, 표면 50 b 안쪽에서 1.08 배).
      - 개선판은 세그먼트마다 실제로 집힌 요소의 (가중치 × 부피) 합으로 나눠서, 여덟 경우 모두 1.002 배였습니다.
 6. **시간**(1 CPU, ABAQUS cpus=1, 노드가 한가할 때)
@@ -136,7 +184,21 @@ bash post_case.sh <1-5> <before|after>    # 끝난 뒤 3절 표의 숫자
 
 ---
 
-## 7. 이번에 새로 생기거나 바뀐 파일
+## 7. FEM 에 보내는 슬립: 고친 세 가지 (12/16–12/17)
+
+스위치 없이 항상 적용됩니다.
+
+1. **remesh·충돌 때 빠지던 슬립.** 예전에는 스텝이 끝난 뒤 남은 세그먼트만 적어서, 그 스텝에 나뉘거나 없어진 세그먼트가 쓸고 간 면적이 빠졌습니다. 이제 `Data_segs.txt` 앞쪽에 topology 전의 움직임과 topology 가 노드를 옮긴 몫을 적고, 최종 구조는 슬립 0 으로 적습니다(`eig_fem_dis/topo_slip.py`).
+2. **슬립의 크기.** FEM 쪽은 크기를 길이 × 중심 이동 거리로 셉니다. 비스듬히 움직이면 실제 면적보다 1/sin(각도) 배 큽니다. 보낼 때 면적 / (길이 × 거리) 를 곱해 둡니다.
+3. **첫 스텝의 슬립.** 6절 1.
+
+- 검증: `tests/topo_slip/test_topo_slip.py` (면적 단위 시험), `tests/verify6_slip_area` (하중 없는 상자에서 세그먼트 하나를 90–5° 로 움직여 늘어난 길이를 이론값과 비교; `sbatch run_angles.sh std 1`).
+- UMAT 두 개(`UMAT_DDM_standard.for`, `..._damage.for`)는 Abaqus/Standard 가 첫 증분에 `UEXTERNALDB(LOP=1)` 을 두 번 부르는 것을 한 번으로 셉니다. 예전에는 첫 창 슬립의 1/K 가 빠졌습니다.
+- 하중 함수 UAMP 는 `UEXTERNALDB(LOP=1)` 보다 먼저 불려서, 창의 첫 증분이 이전 창의 하중으로 당겼습니다. 이제 UAMP 가 먼저 불리면 그때 교환을 합니다. 하중이 일정한 런은 영향이 없고, 스텝마다 바뀌는 런(N_DD 의 첫 창, dt 가 변하는 런)에서 어긋나던 것입니다.
+
+---
+
+## 7-1. 새로 생기거나 바뀐 파일 (12/09)
 
 - `extensions/eig_fem/eig_fem_dis/stress_interp.py` (새 파일): 요소 중심 선형 보간.
 - `extensions/eig_fem/eig_fem_dis/prod_protocol.py`

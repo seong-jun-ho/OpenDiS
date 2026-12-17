@@ -120,6 +120,14 @@ class ProdProtocol:
                 self._say('waiting for ABAQUS, %.0f s' % (time.time() - t0))
             time.sleep(self.poll)
 
+    def clear_outputs(self):
+        """Empty what the FEM side appends to, before the first window (12/17/2026, junho)."""
+        for r in range(self.num_cpus):
+            for head in ('Output_stress', 'Surface_stress', 'Output_link', 'rn_check', 'FEM_Dt'):
+                p = self._p('%s%04d.txt' % (head, r + 1))
+                if os.path.exists(p):
+                    open(p, 'w').close()
+
     def _abaqus_died(self):
         """First fatal line in ABAQUS's own files, or None.
 
@@ -403,7 +411,22 @@ class ProdProtocol:
             open(p, 'w').close()
         return tbl
 
-    def write_FEMSTRESS(self, DM, elem_stress, path='FEMSTRESS'):
+    def link_from_mesh(self, DM):
+        """{(n1, n2): element holding the segment's midpoint}, searched here, for the DD steps of a window between
+        two exchanges (N_DD): the VUMAT's own table only knows the segments it was sent.  A midpoint outside the
+        mesh gets no entry, as in the VUMAT's table.  (12/17/2026, junho)"""
+        self._load_mesh()
+        data = DM.export_data()
+        ids = np.asarray(data['segs']['nodeids'], dtype=int).reshape(-1, 2)
+        pos = np.asarray(data['nodes']['positions'], dtype=float).reshape(-1, 3)
+        out = {}
+        for a, b in ids:
+            p = 0.5*(pos[a] + pos[b])
+            if np.any(np.all((p >= self._elem_lo - 1e-9) & (p <= self._elem_hi + 1e-9), axis=1)):
+                out[(int(a), int(b))] = self._element_of(p)
+        return out
+
+    def write_FEMSTRESS(self, DM, elem_stress, path='FEMSTRESS', link=None):
         """Map element stress onto segments and write what calforce reads.
 
             n1 n2 s_xx s_yy s_zz s_yz s_xz s_xy flag
@@ -415,7 +438,8 @@ class ProdProtocol:
         pos = np.asarray(data['nodes']['positions'], dtype=float).reshape(-1, 3)
         mid = 0.5 * (pos[ids[:, 0]] + pos[ids[:, 1]])
 
-        link = self.read_link_table()
+        if link is None:
+            link = self.read_link_table()
         s_interp = None
         if self.interp and elem_stress:
             from .stress_interp import interp_stress

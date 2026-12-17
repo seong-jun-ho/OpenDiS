@@ -37,7 +37,7 @@
 !  DDM_STD_CHECK=1 (diagnostic, off by default, results unchanged): umat_check.txt gets one row per
 !      window: k_exchange, increments, sum over elements of volume x eigenstrain put in (11 22 33 12 23 31),
 !      then the same from the DD side, sym(dyad) x swept quadrilateral area of every segment (b = 1).
-!      A repeated LOP=1 (cutback) would advance the increment count and drop a slice: none so far.
+!      A repeated LOP=1 (the first increment, a cutback) is not counted again (12/16).
 !  (12/15/2026, junho) The plastic spin and the dislocation density of the VUMAT, added:
 !      spin: the antisymmetric half of each segment's dyad (dw_p = (t12-t21)/4, (t13-t31)/4, (t23-t32)/4) is
 !      deposited with the same kernel weights as the slip -> SDV27-29 (rate); with DDM_STD_SPIN=1 the stress
@@ -71,10 +71,13 @@ MODULE ddm_std
 	! (12/15) the VUMAT's plastic spin (SDV27-29 rate, SDV4-12 rotation P, applied only when DDM_STD_SPIN=1)
 	! and its dislocation density SDV31 (b_mag as in the VUMAT this UMAT follows)
 	INTEGER :: spin_on = 0
+	! (12/17) nucleation-block radius [b]: act = 1 within it, 2 in the rest of the deposit region (may nucleate).
+	! < 0: a = EffSlip / ratio_ker.  DDM_NUC_BLOCK_R overrides.  make_nucblock.py
+	REAL(dp) :: r_nucblk = -1.0D0
 	REAL(dp), PARAMETER :: b_mag = 2.556D-10
 	REAL(dp), ALLOCATABLE :: srate(:,:), dens(:), dw(:,:)
 	! windows by count (DDM_STD_K increments) and the load scale (DDM_STD_DU_SCALE)
-	INTEGER :: K_std = 10, inc_win = 0
+	INTEGER :: K_std = 10, inc_win = 0, last_step = -1, last_inc = -1
 	REAL(dp) :: du_scale = 1.0D0, frac = 0.0D0
 	! DDM_STD_CHECK=1 (diagnostic, off by default): per window, sum over elements of volume x eigenstrain
 	! put in (acc_fe) against the DD side's sym(dyad) x swept area of Data_segs.txt (acc_dd) -> umat_check.txt
@@ -139,6 +142,8 @@ CONTAINS
 		IF (nev > 0) READ(ev,*) n_im
 		CALL GET_ENVIRONMENT_VARIABLE('DDM_KERNEL_2D', ev, nev)
 		IF (nev > 0) READ(ev,*) k2d
+		CALL GET_ENVIRONMENT_VARIABLE('DDM_NUC_BLOCK_R', ev, nev)
+		IF (nev > 0) READ(ev,*) r_nucblk
 		CALL GET_ENVIRONMENT_VARIABLE('DDM_STD_K', ev, nev)
 		IF (nev > 0) READ(ev,*) K_std
 		CALL GET_ENVIRONMENT_VARIABLE('DDM_STD_DU_SCALE', ev, nev)
@@ -243,7 +248,7 @@ CONTAINS
 	SUBROUTINE ddm_deposit()
 		INTEGER :: is, k, m, im, pass
 		REAL(dp) :: r1(3), r2(3), c(3), v(3), L, rmin(3), rmax(3), om, cm, d(3), z, r
-		REAL(dp) :: ak, cz(3), zlo, zhi, r2d, d2, w, vsel, omn, s
+		REAL(dp) :: ak, cz(3), zlo, zhi, r2d, d2, w, vsel, omn, s, rnb
 		rate = 0.0D0
 		srate = 0.0D0
 		act = 0
@@ -273,6 +278,8 @@ CONTAINS
 				! (the whole mesh at once, so no nblock partial sums); pass 2: deposit with that normalisation:
 				! the VUMAT's temp_omega * vsel/(pi EffSlip^2 L), then de_p * wker / temp_omega
 				ak = EffSlip/ratio_ker
+				rnb = r_nucblk
+				IF (rnb < 0.0D0) rnb = ak
 				vsel = 0.0D0
 				omn = om
 				DO pass = 1, 2
@@ -289,6 +296,7 @@ CONTAINS
 							IF (k2d == 1) THEN
 								IF (ABS(z) > 0.5D0*L .OR. r2d > EffSlip*EffSlip) CYCLE
 								w = ak**6/(r2d + ak*ak)**3
+								d2 = r2d
 							ELSE
 								d2 = r2d + MAX(ABS(z) - 0.5D0*L, 0.0D0)**2
 								IF (d2 > EffSlip*EffSlip) CYCLE
@@ -297,7 +305,11 @@ CONTAINS
 							IF (pass == 1) THEN
 								vsel = vsel + vol(k)*w
 							ELSE
-								act(k) = 1
+								IF (d2 <= rnb*rnb) THEN
+									act(k) = 1
+								ELSE IF (act(k) == 0) THEN
+									act(k) = 2
+								END IF
 								IF (omn /= 0.0D0) rate(k,:) = rate(k,:) + dep(is,:)*w/omn
 								IF (omn /= 0.0D0) srate(k,:) = srate(k,:) + dw(is,:)*w/omn
 							END IF
@@ -495,9 +507,15 @@ SUBROUTINE UEXTERNALDB(LOP, LRESTART, TIME, DTIME, KSTEP, KINC)
 	ELSE IF (LOP == 1) THEN
 		! start of an increment: a new window when the previous one has had its K_std increments
 		! (the first at the first increment)
-		IF ((k_exchange == 0) .OR. (inc_win >= K_std)) CALL ddm_handshake(TIME(2))
-		inc_win = inc_win + 1
-		CALL ddm_deposit()
+		! (12/16/2026, junho) counted once per increment: Abaqus calls LOP=1 twice for the very first increment
+		! (and would again for an increment it repeats), which dropped 1/K of that window's slip and load.
+		IF ((KSTEP /= last_step) .OR. (KINC /= last_inc)) THEN
+			IF ((k_exchange == 0) .OR. (inc_win >= K_std)) CALL ddm_handshake(TIME(2))
+			inc_win = inc_win + 1
+			last_step = KSTEP
+			last_inc = KINC
+			CALL ddm_deposit()
+		END IF
 	ELSE IF (LOP == 2) THEN
 		! end of increment K_std of the window -> write what the DD side reads
 		IF ((k_exchange > 0) .AND. (.NOT. written) .AND. (inc_win >= K_std)) THEN
@@ -533,6 +551,10 @@ SUBROUTINE UAMP(ampName, time, ampValueOld, dt, nProps, props, nSvars, svars, lF
 		AmpValueNew = 0.0D0
 		RETURN
 	END IF
+	! (12/17/2026, junho) Abaqus calls UAMP before UEXTERNALDB(LOP=1): the first increment of a window moved the face
+	! by the PREVIOUS window's FEM_Du.  So when the last window is finished and written, take the exchange here;
+	! LOP=1 then finds it done.  (The very first one is LOP=1's: there it does come first.)
+	IF ((k_exchange > 0) .AND. written .AND. (inc_win >= K_std)) CALL ddm_handshake(time(2))
 	du = 0.0D0
 	IF (k_exchange > 0) du = du_scale*FEM_Du/DBLE(K_std)
 	AmpValueNew = ampValueOld + du
@@ -639,7 +661,7 @@ SUBROUTINE UMAT(STRESS,STATEV,DDSDDE,SSE,SPD,SCD,RPL,DDSDDT,DRPLDE,DRPLDT,STRAN,
 		IF (ALLOCATED(act)) THEN
 			IF ((NOEL >= 1) .AND. (NOEL <= num_elements)) THEN
 				STATEV(14) = act(NOEL)
-				IF (act(NOEL) == 1) STATEV(30) = STATEV(30) + frac*SQRT(2.0D0*(r(1)**2+r(2)**2+r(3)**2 &
+				IF (act(NOEL) >= 1) STATEV(30) = STATEV(30) + frac*SQRT(2.0D0*(r(1)**2+r(2)**2+r(3)**2 &
 					+ 2.0D0*r(4)**2 + 2.0D0*r(5)**2 + 2.0D0*r(6)**2)/3.0D0)
 			END IF
 		END IF

@@ -19,6 +19,7 @@ from pydis.visualize.vis_disnet import VisualizeNetwork
 from framework.disnet_manager import DisNetManager
 from pydis.util.plastic_strain import (segment_positions, old_positions_for,
                                        swept_area_vector)
+from eig_fem_dis import topo_slip as _topo
 
 try:
     import matplotlib.pyplot as plt
@@ -45,6 +46,7 @@ class SimulationDriver(SimulateNetwork):
                  specimen_length=None,
                  load_type=2,
                  prod_protocol=None,
+                 n_dd=None,
                  **kwargs) -> None:
         super().__init__(state, **kwargs)
 
@@ -77,9 +79,44 @@ class SimulationDriver(SimulateNetwork):
         # (eig_fem_dis.prod_protocol.ProdProtocol).  None keeps the
         # original ABAQUS_pause/running flag path untouched.
         self.prod_protocol = prod_protocol
-        
+        # (12/16/2026, junho) keep every topological move as a row, so its slip reaches the FEM; see
+        # eig_fem_dis/topo_slip.py (what Data_segs.txt holds, and why the dyads carry area / (L |dc|)).
+        self._seg_snap = None
+        self._nuc_tags = set()
+        state["plast_acc"] = _topo.SweepRecorder()
+        # (12/17/2026, junho) N_DD of ParaDiS DDM: DD steps per ABAQUS window, default 1 (argument, or the
+        # environment variable N_DD).  The first window is always one step, as DDM_Linux_v1.m: no FEM stress yet.
+        # Inside a window the FEM stress FIELD is frozen but read again where the segments are now; the slip of
+        # every step is kept as rows and the load as time, and both go to ABAQUS at the window's last step.
+        # max_step counts DD steps.
+        # 'auto' is ParaDiS's rule, N_DD = round(L_elem / (2 rmax)): no node goes further than L_elem / 2 in a window.
+        # There EffSlip = 2 L_elem is the width the slip is spread over, so L_elem / 2 = width / 4; with the improved
+        # kernel that width is a, not the cut 4a that EffSlip holds.
+        n_dd = os.environ.get('N_DD', '1') if n_dd is None else n_dd
+        if str(n_dd).lower() == 'auto':
+            width, rmax = float(state['EffSlip']), float(state['rmax'])
+            ratio = float(os.environ.get('DDM_KERNEL_RATIO', '0') or 0)
+            width = width/ratio if ratio > 0 else width
+            n_dd = int(width/(4.0*rmax) + 0.5)
+            print("    + N_DD = auto: width %.0f b / (4 x rmax %.0f b) -> %d" % (width, rmax, max(1, n_dd)))
+        self.n_dd = max(1, int(n_dd))
+        self._win_rows = []
+        self._win_dt = 0.0
+        self._win_nuc = False
+        self._elem_stress = {}
+        if self.n_dd > 1:
+            print("    + N_DD = %d DD steps per ABAQUS window" % self.n_dd)
+
         # Launch abaqus
         # or put at the beginning of test case
+
+    def window_first(self, istep):
+        """does this DD step open an ABAQUS window"""
+        return self.n_dd == 1 or istep == 0 or (istep - 1) % self.n_dd == 0
+
+    def window_last(self, istep):
+        """does this DD step close it"""
+        return (self.n_dd == 1 or istep % self.n_dd == 0 or istep == self.max_step - 1)
 
     def step_begin(self, DM: DisNetManager, state: dict):
         """step_begin: invoked at the begining of each time step
@@ -94,11 +131,27 @@ class SimulationDriver(SimulateNetwork):
             # only wait for ABAQUS and turn its ELEMENT stress into the SEGMENT
             # stress that calforce reads.
             istep = state['istep']
+            # (12/17/2026, junho) ABAQUS hands over once at its very first increment, before it has computed
+            # anything, and waits for the first Data_segs.txt.  Take that turn here, as DDM_Linux_v0.m does
+            # before its loop.  Without it step 1 took this hand-over for "window 1 is finished": it ran
+            # without stress and overwrote Data_segs.txt, so ABAQUS never read the slip (and load) of step 0.
+            if istep == 0:
+                if not self.prod_protocol.wait_for_dd_turn():
+                    raise RuntimeError("prod_protocol: ABAQUS never asked for the first step")
+                self.prod_protocol.clear_outputs()
+            if not self.window_first(istep):
+                # (12/17) inside a window: the same field, at the midpoints of the segments as they are now
+                pp = self.prod_protocol
+                pp.write_FEMSTRESS(DM, self._elem_stress, link=pp.link_from_mesh(DM))
+                if getattr(pp, 'read_mobflag', False):
+                    self.assign_mobflags(DM, state)
+                return
             if istep > 0:
                 pp = self.prod_protocol
                 if not pp.wait_for_dd_turn():
                     raise RuntimeError("prod_protocol: ABAQUS did not hand back")
-                pp.write_FEMSTRESS(DM, pp.read_element_stress())
+                self._elem_stress = pp.read_element_stress()
+                pp.write_FEMSTRESS(DM, self._elem_stress)
                 pp.write_SurfaceStress()
                 # (11/18/2026, junho) and take back what the FEM says about the nodes
                 self.apply_rn_check(DM, state)
@@ -371,6 +424,13 @@ class SimulationDriver(SimulateNetwork):
             print("[NUC] no nucleator attached; skip")
             return
 
+        # (12/17) as ParaDiS, every DD step draws from the window's surface stress; but once a loop is born that
+        # stress, and the block around dislocations, no longer hold, so the rest of the window does not nucleate.
+        if self.window_first(state.get('istep', 0)):
+            self._win_nuc = False
+        if self._win_nuc:
+            print("[NUC] a loop was born in this ABAQUS window; skip until the stress is updated")
+            return
         if (self.max_nuc_events is not None
                 and self.nuc_events >= self.max_nuc_events):
             print("[NUC] %d loop(s) nucleated, cap is %d; skip"
@@ -422,6 +482,7 @@ class SimulationDriver(SimulateNetwork):
 
             nu.loopgenerate(DM, site_index=int(k), state=state)
             self.nuc_events += 1
+            self._win_nuc = True
 
             G = DM.get_disnet(DisNet)
             fresh = [t for t in (tuple(x) for x in G.all_nodes_tags())
@@ -433,6 +494,7 @@ class SimulationDriver(SimulateNetwork):
                 c = np.array([float(nu.x[k]), float(nu.y[k]), float(nu.z[k])])
                 for t in fresh:
                     oldpos[t] = c.copy()
+                self._nuc_tags.update(fresh)
                 print("[NUC] %d new nodes: old position set to the loop centre %s"
                       % (len(fresh), np.array2string(c, precision=1)))
         
@@ -448,6 +510,8 @@ class SimulationDriver(SimulateNetwork):
         state = self.mobility.Mobility(DM, state)
         state = self.timeint.Update(DM, state)
         self.plastic_strain(DM, state)
+        self._seg_snap = _topo.snapshot(DM, state['oldpos_dict'])
+        self._nuc_tags = set()
         # calculate eigstrain field
         # call function in the remote_stress module
 
@@ -477,15 +541,17 @@ class SimulationDriver(SimulateNetwork):
     # It requires to write a files(Dis_Segs) after topology operations.
     # We are waiting for the update which could export old_position of nodes.
     def write_Dis_Segs(self, DM: DisNetManager, filename_Dis_Segs: str,
-                       state: dict = None):
+                       state: dict = None, keep_only: bool = False):
         """Write the segments in the format the VUMAT reads
         (VUMAT_DDM_multiple_DDcycle.for:1826-1829).
 
           line 1 : n_segment  n_segment_final  t_step  EffSlip
           rows   : id1 id2 | r1_old(3) r2_old(3) | r1_new(3) r2_new(3) | dyad(9)
 
-        dyad = outer(nhat, b), nhat the unit normal of the swept
-        quadrilateral - the same convention as ParaDiS src/WriteArms.cc.
+        dyad = outer(nhat, b) x area / (length x travel), nhat the unit
+        normal of the swept quadrilateral, so that the FEM side's dyad x
+        length x travel is the swept area (12/16/2026; ParaDiS
+        src/WriteArms.cc writes outer(nhat, b) alone).
 
         (11/17/2026, junho) old positions come from save_old_nodes.
         """
@@ -528,8 +594,7 @@ class SimulationDriver(SimulateNetwork):
 
         Sn = swept_area_vector(r1, r2, r3, r4)
         nrm = np.linalg.norm(Sn, axis=1, keepdims=True)
-        nhat = np.divide(Sn, nrm, out=np.zeros_like(Sn), where=(nrm > 0.0))
-        dyad = nhat[:, :, None] * burgers[:, None, :]
+        dyad = _topo.area_dyad(r1, r2, r3, r4, burgers)
 
         # (12/01/2026, junho) optional act-volume renormalisation, so a
         # smearing cylinder clipped by a free surface still deposits its
@@ -540,6 +605,33 @@ class SimulationDriver(SimulateNetwork):
             dyad, _vn_info = _vn.rescale(
                 dyad, r1, r2, r3, r4, float(state.get("EffSlip", 0.0)))
             print("volnorm: " + _vn_info)
+
+        # (12/16/2026, junho) when topology did something: rows in front carry the step's slip, this block
+        # then none (positions kept, rn_check needs them).  None = topology did nothing.
+        extra = None
+        if self._seg_snap is not None:
+            extra = _topo.extra_rows(self._seg_snap, state["plast_acc"],
+                                     (tags1, tags2, r1, r2, r3, r4, burgers), self._nuc_tags)
+        if extra is not None:
+            e1, e2, e3, e4, edyad, einfo = extra
+            if _vn is not None:
+                edyad, _vn_info = _vn.rescale(
+                    edyad, e1, e2, e3, e4, float(state.get("EffSlip", 0.0)))
+            dyad = np.zeros_like(dyad)
+            print(einfo)
+        if keep_only:
+            # (12/17) N_DD: not the window's last step.  Keep this step's slip as rows; nothing is written.
+            m = (e1, e2, e3, e4, edyad) if extra is not None else (r1, r2, r3, r4, dyad)
+            k = np.abs(m[4]).max(axis=(1, 2)) > 0.0
+            self._win_rows.append(tuple(np.array(x[k]) for x in m))
+            return
+        if self._win_rows:
+            m = self._win_rows + ([(e1, e2, e3, e4, edyad)] if extra is not None else [])
+            e1, e2, e3, e4, edyad = (np.concatenate([x[i] for x in m]) for i in range(5))
+            print("N_DD: %d rows from %d earlier steps of this window" % (
+                sum(len(x[0]) for x in self._win_rows), len(self._win_rows)))
+            extra = True
+        n_extra = 0 if extra is None else len(e1)
 
         n_moved = int((nrm > 0.0).sum())
         print("write_Dis_Segs: %d segments, %d swept a non-zero area"
@@ -561,8 +653,12 @@ class SimulationDriver(SimulateNetwork):
         nid1, nid2 = nodeids[:, 0], nodeids[:, 1]
 
         with open(filename_Dis_Segs, "w") as file:
-            # nothing merges substeps yet, so the final block is all of it
-            file.write("%d %d %.8e %.8e\n" % (Nseg, Nseg, t_step, eff_slip))
+            # the final block is the network now; in front, topo_slip's rows and the window's earlier steps (N_DD)
+            file.write("%d %d %.8e %.8e\n" % (n_extra + Nseg, Nseg, t_step, eff_slip))
+            for i in range(n_extra):
+                # ids are read and never used for these rows
+                file.write("0 0 " + " ".join("%.6e" % v for v in np.concatenate(
+                    (e3[i], e4[i], e1[i], e2[i], edyad[i].ravel()))) + "\n")
             for i in range(Nseg):
                 vals = list(r3[i]) + list(r4[i]) + list(r1[i]) + list(r2[i]) \
                        + list(dyad[i].ravel())
@@ -588,6 +684,11 @@ class SimulationDriver(SimulateNetwork):
 
     def step_write_files(self, DM: DisNetManager, state: dict):
         print("------step_write_files-------")
+        self._win_dt += float(state.get('dt', 0.0))
+        if self.prod_protocol is not None and not self.window_last(state['istep']):
+            self.write_Dis_Segs(DM, None, state, keep_only=True)
+            self.log_dEp(state)
+            return
         if self.write_freq != None:
             istep = state['istep']
             if istep % self.write_freq == 0:
@@ -613,25 +714,30 @@ class SimulationDriver(SimulateNetwork):
                     if (self.erate is not None
                             and self.specimen_length is not None):
                         du = (float(self.erate)
-                              * float(state.get('dt', 0.0))
+                              * self._win_dt
                               * float(self.specimen_length))
                         self.prod_protocol.write_FEM_deltaU(
                             self.load_type, du)
                     self.prod_protocol.release_to_abaqus()
+            self._win_rows = []
+            self._win_dt = 0.0
 
-            # (11/17/2026, junho) For checking: keep the dEp that PyDiS worked out
-            # itself.  Against the value computed by hand from Dis_Segs it gives
-            # two independent paths to the same plastic strain.
-            dep = state.get('dEp', None)
-            if dep is not None:
-                p = os.path.join(self.write_dir, 'dEp_pydis.csv')
-                if not os.path.exists(p):
-                    with open(p, 'w') as f:
-                        f.write('step,dEp_xx,dEp_yy,dEp_zz,dEp_yz,dEp_xz,dEp_xy\n')
-                with open(p, 'a') as f:
-                    f.write('%d,' % istep
-                            + ','.join('%.10e' % v for v in np.asarray(dep).ravel())
-                            + '\n')  # create with the step number
+            self.log_dEp(state)
+
+    def log_dEp(self, state):
+        # (11/17/2026, junho) For checking: keep the dEp that PyDiS worked out
+        # itself.  Against the value computed by hand from Dis_Segs it gives
+        # two independent paths to the same plastic strain.
+        dep = state.get('dEp', None)
+        if dep is not None:
+            p = os.path.join(self.write_dir, 'dEp_pydis.csv')
+            if not os.path.exists(p):
+                with open(p, 'w') as f:
+                    f.write('step,dEp_xx,dEp_yy,dEp_zz,dEp_yz,dEp_xz,dEp_xy\n')
+            with open(p, 'a') as f:
+                f.write('%d,' % state['istep']
+                        + ','.join('%.10e' % v for v in np.asarray(dep).ravel())
+                        + '\n')  # create with the step number
 
     #def my_function(self, DM: DisNetManager, state: dict):
     #    print("my_new_function is called")

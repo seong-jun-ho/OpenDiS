@@ -11,6 +11,7 @@ material needs an hourglass stiffness in Standard, set to the shear modulus E / 
 (12/15/2026) A *Boundary with an amplitude is kept: its *Amplitude, definition=USER is the UAMP of
 UMAT_DDM_standard.for (FEM_Du per window), so the loaded examples run as they are.
 """
+import os
 import re
 import sys
 
@@ -23,6 +24,9 @@ lines = open(src, encoding='utf-8').read().split('\n')
 m = re.search(r'\*User Material, constants=\d+\s*\n(?:\s*\*\*[^\n]*\n)*\s*([-\d.eE+]+)\s*,\s*([-\d.eE+]+)', '\n'.join(lines))
 E, nu = float(m.group(1)), float(m.group(2))
 G = E / (2.0 * (1.0 + nu))
+# (12/17/2026) DDM_HOURGLASS: the hourglass stiffness as a fraction of G, default 1 as before (0.005 = Abaqus's own
+# default for built-in materials).  Being checked: element stresses depend on it, the mean stress does not.
+HG = G * float(os.environ.get('DDM_HOURGLASS', '1'))
 
 out, i, n = [], 0, len(lines)
 while i < n:
@@ -46,11 +50,11 @@ while i < n:
         if low.startswith('*solidsection'):
             out.append(lines[i + 1])             # its data line
             out.append('*Hourglass Stiffness')
-            out.append('%.6e,' % G)
+            out.append('%.6e,' % HG)
             i += 1
     i += 1
 text = '\n'.join(out)
 text = text.replace('*Heading\n', '*Heading\n** Abaqus/Standard version for UMAT_DDM_standard.for (make_standard_deck.py): '
                     '*Static, %d increments per handshake of %.3e\n' % (K, dt), 1)
 open(dst, 'w', encoding='utf-8').write(text)
-print('wrote %s: *Static dt %.3e (K=%d per %.3e), hourglass stiffness G = %.4g' % (dst, dt / K, K, dt, G))
+print('wrote %s: *Static dt %.3e (K=%d per %.3e), hourglass stiffness %.4g = %g G' % (dst, dt / K, K, dt, HG, HG / G))
