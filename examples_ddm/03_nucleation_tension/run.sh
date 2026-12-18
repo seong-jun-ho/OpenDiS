@@ -38,10 +38,37 @@ export N_STEP=${N_STEP:-500}               # DD 사이클 수
 export ERATE=${ERATE:-1.5e8}                # 변형률 속도 (1/s)
 export IMPROVED=${IMPROVED:-1}              # 0 = 원래 방식. (12/17) 개선판도 핵생성이 됨: 금지 반경을 a = 400 b 로 분리
 
+# (12/18/2026) 재개 (Explicit): 창 DDM_VX_SAVE 개(기본 10)마다 ABAQUS 재시작 파일(덱의 *Restart, overlay), DD 는 최근
+# DDM_VX_RING 개 창의 상태를 _run_<태그>/resume_x/ 에.  죽은 런은 같은 태그 · 같은 설정으로
+#     RESUME=1 sbatch run.sh <태그>
+# ABAQUS 는 recover 로 마지막 재시작 시점부터 (같은 odb 에 이어 씀), DD 는 그 시점이 든 창의 상태부터.
+export DDM_VX_SAVE=${DDM_VX_SAVE:-10}
+export DDM_VX_RING=${DDM_VX_RING:-$((3*DDM_VX_SAVE+5))}
+if [ "${RESUME:-0}" = 1 ]; then
+  grep -q "Restart Number" "$D/ABAQUS/box.sta" 2>/dev/null || { echo "$D/ABAQUS/box.sta 에 재시작 기록이 없어 이어갈 수 없습니다."; exit 1; }
+  { [ -s "$D/ABAQUS/ddm_exchange_log.txt" ] && [ -d "$D/resume_x" ]; } || { echo "교환 기록(ddm_exchange_log.txt)이나 resume_x/ 가 없습니다."; exit 1; }
+  T=$(date +%m%d_%H%M%S); mkdir -p "$D/ABAQUS/before_resume_$T"
+  cp -p "$D"/ABAQUS/box.sta "$D"/ABAQUS/box.msg "$D"/ABAQUS/box.log "$D"/ABAQUS/ddm_exchange_log.txt "$D/ABAQUS/before_resume_$T/" 2>/dev/null
+  rm -f "$D"/ABAQUS/*.flag "$D"/ABAQUS/box.lck "$D"/ABAQUS/vx_resume.txt
+  for f in "$D"/ABAQUS/*0001.txt; do [ -e "$f" ] && : > "$f"; done
+  [ -e "$D/run.log" ] && mv "$D/run.log" "$D/run_before_resume_$T.log"
+  export DDM_VX_RESUME=1 DDM_RESUME=1
+  echo "재개 (Explicit recover): $(grep 'Restart Number' "$D/ABAQUS/box.sta" | tail -1)"
+else
 if [ -e "$D" ]; then echo "$D 가 이미 있습니다. 다른 태그를 주세요."; exit 1; fi
 mkdir -p "$D/ABAQUS"
 cp "$C/nucleation_ddm.py" "$C/one_pinned_dislocation.data" "$D/"
 cp "$C/ABAQUS/"* "$D/ABAQUS/"
+python3 - "$D/ABAQUS/box.inp" "$DDM_VX_SAVE" <<'PYEOF' || exit 1
+import re, sys
+p, n = sys.argv[1], int(sys.argv[2]); t = open(p).read()
+period = float(re.search(r'\*Dynamic, Explicit\s*\n\s*,\s*([0-9.eE+-]+)', t).group(1))
+k = max(1, int(round(period / (n * 1.0e-4))))          # one window = dt_FEM_each_step = 1e-4
+t2, c = re.subn(r'(?im)^\*Restart, write.*$', '*Restart, write, number interval=%d, overlay, time marks=NO' % k, t)
+assert c == 1, 'no *Restart card'
+open(p, 'w').write(t2); print('ABAQUS restart every %d windows (number interval=%d)' % (n, k))
+PYEOF
+fi
 echo "host=$(hostname)  abaqus=$(which abaqus || echo NONE)"
 echo "load=$MODE  cycles=$N_STEP  erate=$ERATE  dir=$D"
 

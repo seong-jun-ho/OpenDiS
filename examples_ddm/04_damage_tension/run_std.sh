@@ -37,12 +37,36 @@ export DDM_STD_DU_SCALE=${DDM_STD_DU_SCALE:-1.0}
 export DDM_STD_SPIN=${DDM_STD_SPIN:-1}
 TOOL=$C/../../tests/verify1_edge_dislocation_in_cylinder/make_standard_deck.py
 
+# (12/18/2026) 재개: 창 DDM_STD_SAVE 개(기본 10)마다 _run_<태그>/resume/ 에 FE 상태(umat_state.bin)와
+# DD 상태(전위망·드라이버)를 같이 저장합니다.  죽은 런은 같은 태그·같은 설정으로
+#     RESUME=1 sbatch run_std.sh <태그>
+# 저장된 창 다음부터 새 ABAQUS 잡으로 이어갑니다 (ABAQUS 재시작 파일 불필요: nlgeom=NO 라 FE 가 선형).
+# 죽은 잡의 ABAQUS 파일은 ABAQUS/before_resume_<시각>/ 으로, 새 odb 는 다시 ABAQUS/box.odb (시간 0 부터,
+# 첫 창(K 증분)은 복원용).
+export DDM_STD_SAVE=${DDM_STD_SAVE:-10}
+if [ "${RESUME:-0}" = 1 ]; then
+  [ -s "$D/resume/commit.txt" ] || { echo "$D/resume/ 에 저장된 상태가 없어 이어갈 수 없습니다."; exit 1; }
+  read KW KS < "$D/resume/commit.txt"
+  T=$(date +%m%d_%H%M%S); OLD=$D/ABAQUS/before_resume_$T; mkdir -p "$OLD"
+  for f in "$D"/ABAQUS/*; do
+    case "$(basename "$f")" in
+      box.inp|box_explicit.inp|OriginalCoordNodes.txt|surface_elements.txt|FEM_deltaU.txt|before_resume_*) ;;
+      *) mv "$f" "$OLD/" ;;
+    esac
+  done
+  cp -p "$D/resume/umat_state.bin" "$D/ABAQUS/umat_state_resume.bin"
+  cp -p "$D"/resume/*0001.txt "$D/ABAQUS/"
+  [ -e "$D/run.log" ] && mv "$D/run.log" "$D/run_before_resume_$T.log"
+  export DDM_STD_RESUME=1 DDM_RESUME=1
+  echo "재개: 창 $KW (DD 스텝 $KS) 다음부터.  죽은 잡의 파일 -> $OLD"
+else
 if [ -e "$D" ]; then echo "$D 가 이미 있습니다. 다른 태그를 주세요."; exit 1; fi
 mkdir -p "$D/ABAQUS"
 cp "$C/frank_read_ddm.py" "$C/frank_read_sources.data" "$D/"
 cp "$C/ABAQUS/"* "$D/ABAQUS/"
 cp "$D/ABAQUS/box.inp" "$D/ABAQUS/box_explicit.inp"
 python3 "$TOOL" "$D/ABAQUS/box_explicit.inp" "$D/ABAQUS/box.inp" 1e-4 $DDM_STD_K 1000. || exit 1
+fi
 echo "host=$(hostname)  abaqus=$(which abaqus || echo NONE)"
 echo "load=$MODE  cycles=$N_STEP  erate=$ERATE  K=$DDM_STD_K  du_scale=$DDM_STD_DU_SCALE  spin=$DDM_STD_SPIN  umat=$VUMAT_NAME  dir=$D"
 

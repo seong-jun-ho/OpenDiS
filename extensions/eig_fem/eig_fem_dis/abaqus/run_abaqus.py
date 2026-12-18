@@ -15,6 +15,10 @@ def run_abaqus(state):
     
     # string to run abaqus
     cmd_str = f"abaqus job={ABAQUS_jobname} user={umatname} cpus={num_cpus} double=both"
+    # (12/18/2026, junho) Explicit resume: continue the dead job from its last restart point (run.sh RESUME=1)
+    import os
+    if os.environ.get("DDM_VX_RESUME", "0") == "1":
+        cmd_str += " recover"
     
     # run ABAQUS
     result = subprocess.run(cmd_str, shell=True, cwd=foldername_ABAQUS,

@@ -156,6 +156,41 @@ ParaDiS DDM 의 `N_DD` 와 같습니다. `N_DD=5 sbatch run.sh <태그>` 처럼 
 | 5 | 3.6 배 | −0.3 % | −1.5 % | −2.2 % | −3.3 % | −4.0 % |
 | 10 | 4.7 배 | −0.1 % | −1.5 % | −3.4 % | −5.0 % | −6.4 % |
 
+## 5-3. 재개: 죽은 런 이어 가기 (12/18)
+
+긴 런이 노드 고장 · 시간 초과로 죽으면, **같은 태그 · 같은 설정**으로 `RESUME=1` 만 붙여 다시 냅니다. 처음부터 다시 돌리지 않습니다.
+
+```bash
+RESUME=1 SOLVER=std sbatch run.sh <태그>      # Standard
+RESUME=1 sbatch run.sh <태그>                 # Explicit
+```
+
+**Standard (UMAT).** `nlgeom=NO` 라 FE 가 선형이어서, 요소마다 응력 · 변형률 · 상태변수와 면 변위만 있으면 상태가 정해집니다. ABAQUS 재시작 파일은 쓰지 않습니다.
+- 저장: 창 `DDM_STD_SAVE` 개(기본 10)마다 UMAT 이 `ABAQUS/umat_state.bin` 을 쓰고 차례를 넘기면, 드라이버가 출력 파일을 읽기 전에 자기 상태(`dd_state.pickle`: 전위망 · state · 카운터 · 난수)와 그 창의 FE 출력을 같이 `_run_<태그>/resume/` 에 둡니다(`commit.txt` 를 마지막에 써서 반쯤 쓴 묶음은 안 씀).
+- 잇기: 새 ABAQUS 잡의 첫 창(K 증분)이 복원용입니다. 첫 증분에 면을 저장된 변위로 옮기고 응력 = 저장값 + C(변형률 − 저장 변형률), 지워진 요소(damage)는 지워진 채로. 그 뒤 창 번호를 이어서 교환합니다. 죽은 잡 파일은 `ABAQUS/before_resume_<시각>/` 으로 옮기고, 새 odb 는 다시 `ABAQUS/box.odb` 입니다(시간 0 부터, 프레임 1 = 저장된 창).
+- 코드: `UMAT_DDM_standard.for`, `UMAT_DDM_standard_damage.for` (ParaDiS 의 `mk_umat_resume.py` 를 옮김), `sim_eig_fem_dis.py` 의 `_resume_save` · `_resume_load`, 예제의 `run_std.sh`.
+
+**Explicit (VUMAT).** 동적이라 속도까지 필요하므로 ABAQUS 재시작 파일로 이어 갑니다(`abaqus … recover`, 같은 odb 에 이어 씀).
+- 저장: `run.sh` 가 덱의 `*Restart` 를 창 `DDM_VX_SAVE` 개(기본 10)마다 쓰게 바꿉니다(overlay). 재시작 시점은 창 가운데 아무 데나 떨어지므로, 드라이버는 창을 넘길 때마다 상태와 그 창의 입력(`Data_segs.txt` · `rn_matrix.txt` · `FEM_deltaU.txt`)을 `_run_<태그>/resume_x/w_<창>/` 에 둡니다(최근 `DDM_VX_RING` 개, 기본 35).
+- 잇기: VUMAT 이 교환 기록(`ABAQUS/ddm_exchange_log.txt`)에서 재시작 증분이 든 창을 찾아 그 창의 입력을 다시 읽고(교환 없이), 창 번호를 `ABAQUS/vx_resume.txt` 에 적습니다. 드라이버는 그 창의 상태부터 갑니다.
+- **시계:** `recover` 뒤 VEXTERNALDB 의 시각(`r_Array(1)`)은 0 부터 다시 세고 VUMAT 의 `TOTALTIME` 은 재시작 시각부터 이어집니다(ParaDiS 에서 재개 뒤 결과를 망친 그 어긋남). VUMAT 이 첫 증분 끝에서 차이를 재서 더합니다.
+- 코드: VUMAT 7 종에 `abaqus/mk_vumat_resume_vx.py` 로 넣음(교환 기록 말고는 재개하지 않는 런의 숫자가 그대로), `abaqus/run_abaqus.py` (`DDM_VX_RESUME=1` 이면 `recover`), `sim_eig_fem_dis.py` 의 `_vx_save` · `_resume_load`, 예제의 `run.sh`.
+
+**검증 (12/18).** 같은 설정의 무중단 런과 비교. 무중단 런 둘끼리도 바이트까지 같습니다(결정론적).
+
+| 예제 · FE | 죽은 스텝 → 이어간 창 | 무중단 런과 |
+|---|---|---|
+| 01 인장 · Standard | 30 → 30 | DD 40 스텝 · 응력 · 변위 비트 동일 |
+| 01 인장 · Standard | 27 → 20 | 비트 동일 |
+| 03 핵생성 · Standard | 335 → 330 | DD 24 스텝 비트 동일, 그 뒤 반올림 차(FE 응력 1e-8 상대에서 시작), 응력–변형률은 출력 자릿수까지 같음 |
+| 04 damage · Standard | 235 → 230 | 지워진 요소 수 같음(창 240 · 250 · 260: 44 · 44 · 65), 응력 차 2.5e-7 MPa |
+| 01 인장 · Explicit | 30 → 창 30 가운데(재시작 3.001e-3) | DD 40 스텝 · 응력 비트 동일 |
+| 03 핵생성 · Explicit | 397 → 창 397 가운데(재시작 4.000e-2) | 핵생성 시점 같음(403 · 408 · 416), DD 14 스텝 비트 동일, 그 뒤 반올림 차(411 스텝 1e-6 b → 1e-4 b), 응력–변형률 같음 |
+| 04 damage · Explicit | 236 → 창 230 가운데(재시작 2.300e-2) | DD 260 스텝 비트 동일, 지워진 요소 수 같음(8 → 26) |
+
+- Standard 03 · 04 가 비트 동일이 아닌 것은 복원 응력 σ = σ저장 + C(ε − ε저장) 의 반올림 때문입니다(1e-8 상대). Explicit 03 의 작은 차이는 원인을 따로 확인하지 않았습니다.
+- 덱의 `*Restart` 카드는 띄우기 전에 들어가야 합니다(런 중에는 못 바꿈). 12/18 전에 만든 Explicit 런은 재개할 수 없습니다.
+
 ---
 
 ## 6. 꼭 알아야 할 것

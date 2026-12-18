@@ -10,6 +10,9 @@ pydis_paths = ['../../../../python', '../../../../lib', '../../../../core/pydis/
 
 import numpy as np
 import pickle
+import random
+import shutil
+import time
 from pydis.disnet import DisNet
 from pydis.calforce.calforce_disnet import CalForce
 from pydis.mobility.mobility_disnet import MobilityLaw
@@ -106,6 +109,13 @@ class SimulationDriver(SimulateNetwork):
         self._elem_stress = {}
         if self.n_dd > 1:
             print("    + N_DD = %d DD steps per ABAQUS window" % self.n_dd)
+        # (12/18/2026, junho) resume (Abaqus/Standard + UMAT_DDM_standard.for only): see _resume_save, _resume_load.
+        # _n_turn counts the turns ABAQUS has handed over; turn n (n >= 2) means window n-1 is finished.
+        self._n_turn = 0
+        self.resume_dir = os.environ.get('DDM_RESUME_DIR', 'resume')
+        # (12/18/2026, junho) Explicit resume (VUMAT + abaqus recover): the DD state of the last DDM_VX_RING windows,
+        # see _vx_save.  0 = off.
+        self.vx_ring = int(os.environ.get('DDM_VX_RING', '0') or 0)
 
         # Launch abaqus
         # or put at the beginning of test case
@@ -138,6 +148,7 @@ class SimulationDriver(SimulateNetwork):
             if istep == 0:
                 if not self.prod_protocol.wait_for_dd_turn():
                     raise RuntimeError("prod_protocol: ABAQUS never asked for the first step")
+                self._n_turn += 1
                 self.prod_protocol.clear_outputs()
             if not self.window_first(istep):
                 # (12/17) inside a window: the same field, at the midpoints of the segments as they are now
@@ -150,6 +161,9 @@ class SimulationDriver(SimulateNetwork):
                 pp = self.prod_protocol
                 if not pp.wait_for_dd_turn():
                     raise RuntimeError("prod_protocol: ABAQUS did not hand back")
+                self._n_turn += 1
+                # (12/18) the UMAT has just saved this window's state: keep ours with it, before anything is read
+                self._resume_save(DM, state)
                 self._elem_stress = pp.read_element_stress()
                 pp.write_FEMSTRESS(DM, self._elem_stress)
                 pp.write_SurfaceStress()
@@ -733,11 +747,194 @@ class SimulationDriver(SimulateNetwork):
                               * float(self.specimen_length))
                         self.prod_protocol.write_FEM_deltaU(
                             self.load_type, du)
+                    # (12/18) Explicit resume: this window's DD state and inputs, before ABAQUS gets them
+                    if self.vx_ring > 0:
+                        self._vx_save(DM, state)
                     self.prod_protocol.release_to_abaqus()
             self._win_rows = []
             self._win_dt = 0.0
 
             self.log_dEp(state)
+
+    # ------------------------------------------------------------------------------------------------ resume
+    # (12/18/2026, junho) Resume for Abaqus/Standard (UMAT_DDM_standard.for), the OpenDiS side of ParaDiS'
+    # static resume (DDM_Linux_v1_static.m, static_save).  The UMAT writes ABAQUS/umat_state.bin at the end of
+    # every DDM_STD_SAVE-th window, before it hands the turn over.  When the turn comes here and that file is of
+    # the window just finished, the DD side is exactly where it was when it released that window, so both halves
+    # are put together in resume/:
+    #     umat_state.bin                    the FE state (stress, strain, state variables, face displacement)
+    #     Output_stress0001.txt ... FEM_Dt  what ABAQUS wrote for that window and this step is about to read
+    #                                       (read and emptied, so they cannot be taken from the folder later)
+    #     dd_state.pickle                   the network, the state dict and the driver's own counters, in ONE
+    #                                       pickle so that objects shared between them stay shared
+    #     commit.txt                        "window step", written last: its presence means the set is whole
+    # staged in resume_new/ and swapped in, the old one kept as resume_prev/ until the new one is in place.
+    # run_std.sh RESUME=1 puts the FE half back into ABAQUS/ and starts a new Abaqus job with DDM_STD_RESUME=1;
+    # DDM_RESUME=1 makes run() load the DD half and start at the saved step.
+    _RESUME_FILES = ('Output_stress', 'Surface_stress', 'Output_link', 'rn_check', 'FEM_Dt')
+
+    def _dd_dump(self, DM, state, window, istep):
+        """everything the DD side needs to go on from step istep, in one dict (pickled in one go: shared objects stay shared)"""
+        keep, skipped = {}, []
+        for key, v in state.items():
+            if key.startswith('_prod'):
+                skipped.append(key)
+                continue
+            try:
+                pickle.dumps(v)
+                keep[key] = v
+            except Exception:
+                skipped.append(key)
+
+        def attrs(obj):
+            d = {}
+            if obj is not None:
+                for a, v in vars(obj).items():
+                    try:
+                        pickle.dumps(v)
+                        d[a] = v
+                    except Exception:
+                        pass
+            return d
+        sim = {a: getattr(self, a) for a in ('nuc_events', '_seg_snap', '_nuc_tags', '_win_rows', '_win_dt',
+                                              '_win_nuc', '_n_turn', 'results') if hasattr(self, a)}
+        dd = {'window': window, 'istep': istep, 'G': DM.get_disnet(DisNet), 'state': keep, 'sim': sim,
+              'timeint': attrs(self.timeint), 'nucleation': attrs(self.nucleation),
+              'np_random': np.random.get_state(), 'py_random': random.getstate()}
+        return dd, skipped
+
+    # (12/18/2026, junho) Explicit resume.  ABAQUS/Explicit keeps its own state (restart files, *Restart with overlay) and
+    # is continued with "abaqus ... recover" from its last restart point, which falls anywhere inside a window.  So the DD
+    # side keeps the state it had when it handed over each of the last DDM_VX_RING windows, with that window's inputs
+    # (Data_segs, rn_matrix, FEM_deltaU): resume_x/w_<window>/.  The resumed VUMAT (mk_vumat_resume_vx.py) finds the
+    # window of its restart increment in ddm_exchange_log.txt, reads that window's inputs back, and writes the window
+    # number to ABAQUS/vx_resume.txt; _resume_load then takes the DD state of the same window.
+    def _vx_save(self, DM, state):
+        pp = self.prod_protocol
+        w, istep = int(self._n_turn), int(state['istep'])
+        root = 'resume_x'
+        os.makedirs(root, exist_ok=True)
+        tmp, fin = os.path.join(root, 'w_tmp'), os.path.join(root, 'w_%06d' % w)
+        shutil.rmtree(tmp, ignore_errors=True)
+        os.makedirs(tmp)
+        for name in ('Data_segs.txt', 'rn_matrix.txt', 'FEM_deltaU.txt'):
+            shutil.copy2(pp._p(name), tmp)
+        dd, _ = self._dd_dump(DM, state, w, istep + 1)       # the next step opens window w + 1
+        dd['sim']['_win_rows'], dd['sim']['_win_dt'] = [], 0.0   # what step_write_files clears right after the hand-over
+        with open(os.path.join(tmp, 'dd_state.pickle'), 'wb') as f:
+            pickle.dump(dd, f, protocol=pickle.HIGHEST_PROTOCOL)
+        shutil.rmtree(fin, ignore_errors=True)
+        os.rename(tmp, fin)
+        shutil.rmtree(os.path.join(root, 'w_%06d' % (w - self.vx_ring)), ignore_errors=True)
+
+    def _resume_save(self, DM, state):
+        pp = self.prod_protocol
+        st = pp._p('umat_state.bin')
+        try:
+            with open(st, 'rb') as f:
+                hd = np.frombuffer(f.read(16), dtype=np.int32)
+        except OSError:
+            return
+        if len(hd) < 4 or int(hd[3]) != self._n_turn - 1:
+            return
+        k, istep = int(hd[3]), int(state['istep'])
+        t0 = time.time()
+        cur = self.resume_dir
+        new, prev = cur + '_new', cur + '_prev'
+        shutil.rmtree(new, ignore_errors=True)
+        os.makedirs(new)
+        shutil.copy2(st, new)
+        for r in range(pp.num_cpus):
+            for head in self._RESUME_FILES:
+                p = pp._p('%s%04d.txt' % (head, r + 1))
+                if os.path.exists(p):
+                    shutil.copy2(p, new)
+        dd, skipped = self._dd_dump(DM, state, k, istep)
+        with open(os.path.join(new, 'dd_state.pickle'), 'wb') as f:
+            pickle.dump(dd, f, protocol=pickle.HIGHEST_PROTOCOL)
+        with open(os.path.join(new, 'commit.txt'), 'w') as f:
+            f.write('%d %d\n' % (k, istep))
+        shutil.rmtree(prev, ignore_errors=True)
+        if os.path.isdir(cur):
+            os.rename(cur, prev)
+        os.rename(new, cur)
+        shutil.rmtree(prev, ignore_errors=True)
+        if os.environ.get('DDM_RESUME_KEEP', '0') == '1':        # tests: every snapshot, not only the last
+            shutil.copytree(cur, '%s_%06d' % (cur, k))
+        print("[RESUME] saved window %d / step %d in %s/ (%.1f s)%s"
+              % (k, istep, cur, time.time() - t0,
+                 ('; not kept: ' + ' '.join(skipped)) if skipped else ''))
+
+    def _resume_load(self, DM, state):
+        if os.environ.get('DDM_VX_RESUME', '0') == '1':
+            # Explicit: the window comes from the recovered VUMAT (its restart increment), see _vx_save
+            f_k = self.prod_protocol._p('vx_resume.txt')
+            t0 = time.time()
+            while not os.path.exists(f_k):
+                dead = self.prod_protocol._abaqus_died()
+                if dead:
+                    raise RuntimeError('resume: ABAQUS stopped before naming its window: %s' % dead)
+                if time.time() - t0 > 3600:
+                    raise RuntimeError('resume: no vx_resume.txt from the VUMAT after an hour')
+                time.sleep(1.0)
+            time.sleep(0.5)
+            with open(f_k) as f:
+                k = int(f.read().split()[0])
+            cur = os.path.join('resume_x', 'w_%06d' % k)
+            with open(os.path.join(cur, 'dd_state.pickle'), 'rb') as f:
+                dd = pickle.load(f)
+            istep = int(dd['istep'])
+            if dd['window'] != k:
+                raise RuntimeError('resume: %s holds window %d' % (cur, dd['window']))
+        else:
+            cur = self.resume_dir
+            with open(os.path.join(cur, 'commit.txt')) as f:
+                k, istep = (int(x) for x in f.read().split()[:2])
+            with open(os.path.join(cur, 'dd_state.pickle'), 'rb') as f:
+                dd = pickle.load(f)
+            if dd['window'] != k or dd['istep'] != istep:
+                raise RuntimeError('resume: commit.txt says window %d step %d, the pickle %d %d'
+                                   % (k, istep, dd['window'], dd['istep']))
+        DM.disnet_dict = {DisNet: dd['G']}
+        DM._last_active_type = DisNet
+        DM._active_type = None
+        state.update(dd['state'])
+        for a, v in dd['sim'].items():
+            setattr(self, a, v)
+        if self.timeint is not None:
+            vars(self.timeint).update(dd['timeint'])
+        if self.nucleation is not None:
+            vars(self.nucleation).update(dd['nucleation'])
+        np.random.set_state(dd['np_random'])
+        random.setstate(dd['py_random'])
+        # what this driver appends to, from the steps the dead run did after the snapshot
+        p = os.path.join(self.write_dir or '.', 'dEp_pydis.csv')
+        if os.path.exists(p):
+            with open(p) as f:
+                rows = f.readlines()
+            kept = rows[:1] + [r for r in rows[1:] if int(r.split(',', 1)[0]) < istep]
+            with open(p, 'w') as f:
+                f.writelines(kept)
+        G = DM.get_disnet(DisNet)
+        print("[RESUME] loaded window %d / step %d from %s/: %d nodes, %d segments"
+              % (k, istep, cur, G.num_nodes(), G.num_segments()))
+        return istep
+
+    def run(self, DM: DisNetManager, state: dict):
+        """SimulateNetwork.run, but able to start at a saved step (DDM_RESUME=1)."""
+        if os.environ.get('DDM_RESUME', '0') != '1':
+            return super().run(DM, state)
+        self.t0 = time.perf_counter()
+        if self.write_freq is not None:
+            os.makedirs(self.write_dir, exist_ok=True)
+        istep = self._resume_load(DM, state)
+        while self.iterate(istep, state):
+            state['istep'] = istep
+            self.step(DM, state)
+            istep += 1
+        if self.print_freq is not None:
+            self.write_results()
+        return state
 
     def log_dEp(self, state):
         # (11/17/2026, junho) For checking: keep the dEp that PyDiS worked out

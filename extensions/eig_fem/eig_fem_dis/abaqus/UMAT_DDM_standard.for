@@ -86,6 +86,21 @@ MODULE ddm_std
 	CHARACTER(LEN=1024) :: outdir = ' '
 	INTEGER :: lenout = 0
 	LOGICAL :: written = .TRUE.
+	! (12/18/2026, junho) resume, ported from ParaDiS' mk_umat_resume.py (static DDM).  Abaqus restart files are not
+	! needed: with nlgeom=NO the FE side is linear, so the state at the end of a window is fixed by the stress, the
+	! total strain and the state variables of every element and by the displacement of the loaded face.
+	!   DDM_STD_SAVE = n > 0: at the end of every n-th window umat_state.bin is replaced (written under another name,
+	!       then mv), before the turn goes to the DD side.
+	!   DDM_STD_RESUME = 1: a NEW job reads umat_state_resume.bin.  Its first increment moves the face to the saved
+	!       displacement in one go and returns stress = saved stress + C (strain - saved strain); the next ones do
+	!       nothing; then the next window is exchanged with its old number.  The restore takes n_rest0 = K_std
+	!       increments (at least 2: ParaDiS' two), one window, so that the odb, written every K_std increments,
+	!       still has its frames at window ends.  n_restore counts them down.
+	! Both unset: every number as without this block.
+	INTEGER, PARAMETER :: n_sv = 40, state_magic = 20261217
+	INTEGER :: n_save = 0, n_restore = 0, n_rest0 = 0
+	REAL(dp) :: amp_now = 0.0D0, amp_saved = 0.0D0
+	REAL(dp), ALLOCATABLE :: rs_sig(:,:), rs_eps(:,:), rs_sv(:,:)
 CONTAINS
 	FUNCTION fpath(name) RESULT(p)
 		CHARACTER(*), INTENT(IN) :: name
@@ -155,6 +170,15 @@ CONTAINS
 		ALLOCATE(srate(num_elements,3), dens(num_elements))
 		srate = 0.0D0; dens = 0.0D0
 		WRITE(*,*) 'UMAT_DDM_standard: DDM_STD_SPIN =', spin_on, ' b_mag (SDV31) =', b_mag
+		ALLOCATE(rs_sig(6,num_elements), rs_eps(6,num_elements), rs_sv(n_sv,num_elements))
+		rs_sig = 0.0D0; rs_eps = 0.0D0; rs_sv = 0.0D0
+		CALL GET_ENVIRONMENT_VARIABLE('DDM_STD_SAVE', ev, nev)
+		IF (nev > 0) READ(ev,*) n_save
+		CALL GET_ENVIRONMENT_VARIABLE('DDM_STD_RESUME', ev, nev)
+		IF (nev > 0) THEN
+			IF (TRIM(ev) == '1') CALL ddm_load_state()
+		END IF
+		WRITE(*,*) 'UMAT_DDM_standard: DDM_STD_SAVE =', n_save, ' resumed =', (n_restore > 0)
 		WRITE(*,*) 'UMAT_DDM_standard: DDM_STD_K =', K_std, ' DDM_STD_DU_SCALE =', du_scale, ' CHECK =', chk
 		IF (per_z <= 0.0D0) n_im = 0
 		WRITE(*,*) 'UMAT_DDM_standard: ', num_elements, ' elements read, volume sum ', SUM(vol)
@@ -470,6 +494,50 @@ CONTAINS
 		DEALLOCATE(segel)
 	END SUBROUTINE ddm_write_outputs
 
+	LOGICAL FUNCTION save_window()
+		save_window = .FALSE.
+		IF (n_save > 0 .AND. k_exchange > 0) save_window = (MOD(k_exchange, n_save) == 0)
+	END FUNCTION save_window
+
+	SUBROUTINE ddm_save_state()
+		USE IFPORT
+		LOGICAL(4) :: res
+		INTEGER, ALLOCATABLE :: idum(:)
+		OPEN(19, file=TRIM(fpath('umat_state.tmp')), form='unformatted', access='stream', status='replace')
+		WRITE(19) state_magic, num_elements, n_sv, k_exchange, amp_now
+		WRITE(19) rs_sig, rs_eps, rs_sv, dens
+		ALLOCATE(idum(num_elements)); idum = 0; WRITE(19) idum
+		CLOSE(19)
+		res = SYSTEMQQ('mv '//TRIM(fpath('umat_state.tmp'))//' '//TRIM(fpath('umat_state.bin')))
+	END SUBROUTINE ddm_save_state
+
+	SUBROUTINE ddm_load_state()
+		INTEGER :: m, ne, ns, ios
+		INTEGER, ALLOCATABLE :: idum(:)
+		OPEN(19, file=TRIM(fpath('umat_state_resume.bin')), form='unformatted', access='stream', status='old', iostat=ios)
+		IF (ios /= 0) CALL ddm_fatal('DDM_STD_RESUME is set but there is no umat_state_resume.bin')
+		READ(19) m, ne, ns, k_exchange, amp_saved
+		IF (m /= state_magic .OR. ne /= num_elements .OR. ns /= n_sv) CALL ddm_fatal('umat_state_resume.bin does not belong to this mesh')
+		READ(19) rs_sig, rs_eps, rs_sv, dens
+		ALLOCATE(idum(num_elements)); READ(19) idum
+		IF (ANY(idum /= 0)) CALL ddm_fatal('the state has deleted elements: resume with the damage UMAT')
+		CLOSE(19)
+		amp_now = amp_saved
+		n_rest0 = MAX(2, K_std)
+		n_restore = n_rest0
+		WRITE(*,*) 'UMAT_DDM_standard: RESUME after window', k_exchange, ' face displacement', amp_saved
+	END SUBROUTINE ddm_load_state
+
+	! stop the analysis, with the reason in DDM_FATAL.txt
+	SUBROUTINE ddm_fatal(msg)
+		CHARACTER(*), INTENT(IN) :: msg
+		OPEN(19, file=TRIM(fpath('DDM_FATAL.txt')), status='replace')
+		WRITE(19, '(A)') msg
+		CLOSE(19)
+		WRITE(*,*) 'UMAT_DDM_standard: FATAL: ', msg
+		CALL XIT
+	END SUBROUTINE ddm_fatal
+
 	SUBROUTINE old_position(id, old)
 		INTEGER, INTENT(IN) :: id
 		REAL(dp), INTENT(OUT) :: old(3)
@@ -505,6 +573,7 @@ SUBROUTINE UEXTERNALDB(LOP, LRESTART, TIME, DTIME, KSTEP, KINC)
 		CALL GETOUTDIR(outdir, lenout)
 		CALL ddm_read_mesh()
 	ELSE IF (LOP == 1) THEN
+		IF (n_restore > 0) RETURN                             ! resumed job: the state first, no window
 		! start of an increment: a new window when the previous one has had its K_std increments
 		! (the first at the first increment)
 		! (12/16/2026, junho) counted once per increment: Abaqus calls LOP=1 twice for the very first increment
@@ -517,10 +586,21 @@ SUBROUTINE UEXTERNALDB(LOP, LRESTART, TIME, DTIME, KSTEP, KINC)
 			CALL ddm_deposit()
 		END IF
 	ELSE IF (LOP == 2) THEN
+		IF (n_restore > 0) THEN
+			n_restore = n_restore - 1
+			! state back: the window after the saved one is exchanged at the next increment (UAMP or LOP=1),
+			! with the outputs the DD side kept in its own snapshot
+			IF (n_restore == 0) THEN
+				inc_win = K_std
+				written = .TRUE.
+			END IF
+			RETURN
+		END IF
 		! end of increment K_std of the window -> write what the DD side reads
 		IF ((k_exchange > 0) .AND. (.NOT. written) .AND. (inc_win >= K_std)) THEN
 			CALL ddm_write_outputs(DTIME)
 			written = .TRUE.
+			IF (save_window()) CALL ddm_save_state()        ! (12/18) before the turn goes to the DD side
 			IF (chk) THEN
 				OPEN(18, file=TRIM(fpath('umat_check.txt')), position='append', status='unknown')
 				WRITE(18, '(I6,1X,I4,12(1X,ES16.8))') k_exchange, inc_win, acc_fe, acc_dd
@@ -554,10 +634,13 @@ SUBROUTINE UAMP(ampName, time, ampValueOld, dt, nProps, props, nSvars, svars, lF
 	! (12/17/2026, junho) Abaqus calls UAMP before UEXTERNALDB(LOP=1): the first increment of a window moved the face
 	! by the PREVIOUS window's FEM_Du.  So when the last window is finished and written, take the exchange here;
 	! LOP=1 then finds it done.  (The very first one is LOP=1's: there it does come first.)
-	IF ((k_exchange > 0) .AND. written .AND. (inc_win >= K_std)) CALL ddm_handshake(time(2))
+	IF ((n_restore == 0) .AND. (k_exchange > 0) .AND. written .AND. (inc_win >= K_std)) CALL ddm_handshake(time(2))
 	du = 0.0D0
 	IF (k_exchange > 0) du = du_scale*FEM_Du/DBLE(K_std)
+	IF (n_restore > 0) du = 0.0D0
+	IF ((n_restore > 0) .AND. (n_restore == n_rest0)) du = amp_saved - ampValueOld   ! resumed job: back to where the face was
 	AmpValueNew = ampValueOld + du
+	amp_now = AmpValueNew
 	IF (dt > 0.0D0) AmpDerivative = du/dt
 	AmpSecDerivative = 0.0D0
 	AmpIncIntegral = 0.5D0*(ampValueOld + AmpValueNew)*dt
@@ -590,6 +673,13 @@ SUBROUTINE UMAT(STRESS,STATEV,DDSDDE,SSE,SPD,SCD,RPL,DDSDDT,DRPLDE,DRPLDT,STRAN,
 	DO i = 4, NTENS
 		DDSDDE(i,i) = mu
 	END DO
+	! (12/18) first increment of a resumed job: the saved state, plus what is elastic between the saved and the present strain
+	IF ((n_restore > 0) .AND. (n_restore == n_rest0)) THEN
+		IF ((NOEL < 1) .OR. (NOEL > num_elements)) CALL ddm_fatal('DDM_STD_RESUME: element number outside the mesh')
+		STATEV(1:NSTATV) = rs_sv(1:NSTATV,NOEL)
+		STRESS = rs_sig(1:6,NOEL) + MATMUL(DDSDDE, DSTRAN - rs_eps(1:6,NOEL))
+		RETURN
+	END IF
 	r = 0.0D0
 	sr = 0.0D0
 	IF (ALLOCATED(rate)) THEN
@@ -671,6 +761,17 @@ SUBROUTINE UMAT(STRESS,STATEV,DDSDDE,SSE,SPD,SCD,RPL,DDSDDT,DRPLDE,DRPLDT,STRAN,
 			es(NOEL,1) = STRESS(1); es(NOEL,2) = STRESS(2); es(NOEL,3) = STRESS(3)
 			es(NOEL,4) = STRESS(6); es(NOEL,5) = STRESS(5); es(NOEL,6) = STRESS(4)
 			es(NOEL,7) = TEMP + DTEMP
+		END IF
+	END IF
+	! (12/18) what a resume needs, at the last increment of a window that is saved
+	IF ((n_restore == 0) .AND. (inc_win >= K_std)) THEN
+		IF (save_window()) THEN
+			IF (NSTATV > n_sv .OR. NTENS /= 6 .OR. NPT /= 1) &
+				CALL ddm_fatal('DDM_STD_SAVE: more state variables than n_sv, not a solid, or more than one point')
+			IF ((NOEL >= 1) .AND. (NOEL <= num_elements)) THEN
+				rs_sig(1:6,NOEL) = STRESS; rs_eps(1:6,NOEL) = STRAN + DSTRAN
+				rs_sv(1:NSTATV,NOEL) = STATEV
+			END IF
 		END IF
 	END IF
 	RETURN
