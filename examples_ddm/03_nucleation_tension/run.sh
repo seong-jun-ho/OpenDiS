@@ -36,7 +36,6 @@ TAG=${1:-run}
 D=$C/_run_$TAG
 export N_STEP=${N_STEP:-500}               # DD 사이클 수
 export ERATE=${ERATE:-1.5e8}                # 변형률 속도 (1/s)
-export IMPROVED=${IMPROVED:-1}              # 0 = 원래 방식. (12/17) 개선판도 핵생성이 됨: 금지 반경을 a = 400 b 로 분리
 
 # (12/18/2026) 재개 (Explicit): 창 DDM_VX_SAVE 개(기본 10)마다 ABAQUS 재시작 파일(덱의 *Restart, overlay), DD 는 최근
 # DDM_VX_RING 개 창의 상태를 _run_<태그>/resume_x/ 에.  죽은 런은 같은 태그 · 같은 설정으로

@@ -30,7 +30,6 @@ TAG=${1:-std}
 D=$C/_run_$TAG
 export N_STEP=${N_STEP:-500}
 export ERATE=${ERATE:-1.5e8}
-export IMPROVED=${IMPROVED:-1}              # 0 = 원래 방식
 export VUMAT_NAME=${VUMAT_NAME:-UMAT_DDM_standard.for}
 export DDM_STD_K=${K:-10}
 export DDM_STD_DU_SCALE=${DDM_STD_DU_SCALE:-1.0}

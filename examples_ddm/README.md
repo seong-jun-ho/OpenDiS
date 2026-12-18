@@ -4,7 +4,7 @@
 
 해석해와 맞는지 보는 검증(원통 안 전위 1 개, 전위 쌍의 힘, 파일업, 프리즘 루프, Stroh)은 예제와 겹치지 않게 `tests/verify1_…` – `tests/verify5_…` 에 따로 있습니다(맨 위 `README_DDM.md`).
 
-모든 예제는 **개선판이 기본**입니다(Cai 분포 a = 400 b, 응력 선형 보간, r_s = 6a). 원래 방식과 비교하고 싶으면 앞에 `IMPROVED=0` 을 붙이세요.
+모든 예제는 **개선판으로 고정**입니다(Cai 분포 a = 400 b, 응력 선형 보간, r_s = 6a). 원래 방식과의 비교는 검증 케이스(`tests/verify1–5`, `run_case.sh <n> before`)에 있습니다.
 
 | 폴더 | 무엇을 하나 | 무엇을 보나 |
 |---|---|---|
@@ -23,7 +23,6 @@
 cd examples_ddm/01_uniaxial_tension_frank_read
 N_STEP=300 sbatch run.sh quick         # 빠른 확인: 끝까지 도는지, 그림이 나오는지
 sbatch run.sh full                     # 전체 3000 사이클
-IMPROVED=0 N_STEP=300 sbatch run.sh old   # 원래 방식으로 같은 런
 bash run.sh test                       # Slurm 없이 이 셸에서 (끝날 때까지 기다림)
 ```
 
@@ -38,7 +37,7 @@ ABAQUS/Standard(UMAT)로 돌리려면 앞에 `SOLVER=std` 를 붙입니다(예: 
 - Frank-Read 소스(노드 56 개, 세그먼트 48 개, `frank_read_sources.data`), 핵생성 없음, 주기 경계 없음(표면이 실제 자유 표면).
 - 재료(덱 `*User Material`): E = 79 GPa, ν = 0.415, b = 2.864 Å.
 - 변형률 속도 `ERATE` = 1e6 /s.
-- 드라이버 `frank_read_ddm.py` 는 `tests/cmp_frs/cmp_frs_opendis.py` 에서 파일 이름을 바꾸고 개선 스위치(`IMPROVED`)를 넣은 것입니다.
+- 드라이버 `frank_read_ddm.py` 는 `tests/cmp_frs/cmp_frs_opendis.py` 에서 파일 이름을 바꾸고 결합 설정을 개선판으로 고정한 것입니다.
 
 나오는 것 (`_run_<태그>/`):
 
@@ -58,7 +57,7 @@ ABAQUS/Standard(UMAT)로 돌리려면 앞에 `SOLVER=std` 를 붙입니다(예: 
 
 300 사이클 실측(초기 기울기, 마지막 점):
 
-| 예제 | 개선판 (기본) | 원래 방식 (`IMPROVED=0`) |
+| 예제 | 개선판 | 원래 방식 (12/09 판, 참고) |
 |---|---|---|
 | 01 인장 | 69.8 GPa, ε 0.051 % 에서 36.0 MPa | 68.1 GPa, 35.3 MPa |
 | 02 전단 | 19.2 GPa, γ 0.051 % 에서 9.6 MPa | 19.4 GPa, 9.6 MPa |
@@ -73,7 +72,6 @@ ABAQUS/Standard(UMAT)로 돌리려면 앞에 `SOLVER=std` 를 붙입니다(예: 
 |---|---|---|
 | `N_STEP` | 3000 | DD 사이클 수 |
 | `ERATE` | 1e6 | 변형률 속도 (1/s). 올리면 같은 사이클에 더 많이 늘어남 |
-| `IMPROVED` | 1 | 0 이면 원래 방식(원래 VUMAT, 요소값 응력, a = r_s = 200 b) |
 | `SHARED_DATA` | frank_read_sources.data | 초기 전위 구조 파일(ParaDiS .data 형식) |
 
 드라이버 머리 부분(`frank_read_ddm.py` 65–100 줄)에 다른 옵션들(재메쉬, 시간 간격 등)이 환경 변수로 있습니다.
@@ -92,7 +90,7 @@ ABAQUS/Standard(UMAT)로 돌리려면 앞에 `SOLVER=std` 를 붙입니다(예: 
 - 실측(개선판, 500 사이클, 12/17):
   - Explicit: 사이클 361 에 첫 루프, 모두 11 개. ε 7.9 %, 5.51 GPa. 45 분.
   - Standard(`SOLVER=std`): 사이클 222 에 첫 루프, 368 에 20 개 상한 도달. 루프가 생기는 시점이 다른 것은 두 쪽의 하중(5-1 절)과 응력 진동이 다르고 판정이 확률적이기 때문으로 봅니다(추정).
-- 실측(원래 방식 `IMPROVED=0`, Explicit, 500 사이클):
+- 참고: 원래 방식(12/09 판)의 실측 (Explicit, 500 사이클):
   - 7.9 % / 5.6 GPa 까지 탄성. 사이클 335 에 totalR ≥ 0.01(RSS·SCF 2.60 GPa), 362 에 첫 루프, 403 에 20 개 상한 도달.
   - 루프는 표면 요소 20 곳에 여러 슬립계로 생겼습니다.
   - 그 뒤 dt 가 ~8e-14 s 로 줄어 하중이 거의 멈추고(마지막 ε 8.03 %), 응력이 5.65 → 5.60 GPa 로 조금 내려갑니다. 전위 밀도는 1e14 m⁻² 까지 올랐다가 루프가 표면으로 빠지며 줄어듭니다.

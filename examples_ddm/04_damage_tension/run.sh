@@ -36,7 +36,7 @@ TAG=${1:-run}
 D=$C/_run_$TAG
 export N_STEP=${N_STEP:-3000}              # DD 사이클 수
 export ERATE=${ERATE:-1e6}                 # 변형률 속도 (1/s)
-export VUMAT_NAME=${VUMAT_NAME:-VUMAT_DDM_multiple_DDcycle_damage_w3d_opendis.for}   # damage + improved kernel (IMPROVED=1 default)
+export VUMAT_NAME=${VUMAT_NAME:-VUMAT_DDM_multiple_DDcycle_damage_w3d_opendis.for}   # damage + improved kernel
 
 # (12/18/2026) 재개 (Explicit): 창 DDM_VX_SAVE 개(기본 10)마다 ABAQUS 재시작 파일(덱의 *Restart, overlay), DD 는 최근
 # DDM_VX_RING 개 창의 상태를 _run_<태그>/resume_x/ 에.  죽은 런은 같은 태그 · 같은 설정으로

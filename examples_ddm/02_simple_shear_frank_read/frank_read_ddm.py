@@ -85,24 +85,17 @@ SEG_TOL = float(os.environ.get('SEG_TOL', '200.0'))  # ForceSegTol
 COARSEN_MODE = int(os.environ.get('COARSEN_MODE', '0'))
 INTERLEAVE = os.environ.get('INTERLEAVE', '1') not in ('0', 'false', 'False')
 FRESH_SCAN = os.environ.get('FRESH_SCAN', '0') not in ('0', 'false', 'False')
-EFF_H = float(os.environ.get('EFF_H', '200.0'))      # EffectiveHeight
-
-# ---- (12/08/2026) 규장 선배 개선, 기본 켬 ------------------------------------------------------------
-#   IMPROVED=1 (기본): Cai 분포 + 3차원 끝 거리(_w3d VUMAT, 컷 4a), 요소 중심 선형 보간, r_s = 6a, a = 400 b
-#                      (요소 100 b 에 a = 4h: 검증 케이스 1-5 와 같은 비율)
-#   IMPROVED=0       : 원래 방식 (균일 원판 a = EFF_H = 200 b, 요소 값, r_s = SEG_TOL = 200 b) 그대로
-#   KERNEL_RATIO / STRESS_INTERP / EFF_H / SEG_TOL / VUMAT_NAME 을 따로 주면 그 값이 우선
-IMPROVED = os.environ.get('IMPROVED', '1') not in ('0', 'false', 'False')
-if IMPROVED:
-    EFF_H = float(os.environ.get('EFF_H', '400.0'))
-    SEG_TOL = float(os.environ.get('SEG_TOL', str(6.0 * EFF_H)))
-KERNEL_RATIO = float(os.environ.get('KERNEL_RATIO', '4' if IMPROVED else '0'))
-STRESS_INTERP = os.environ.get('STRESS_INTERP', '1' if IMPROVED else '0') == '1'
-if KERNEL_RATIO > 0:
-    os.environ['DDM_KERNEL_RATIO'] = repr(KERNEL_RATIO)     # read by the _w3d VUMAT
-VUMAT_CUT = EFF_H * KERNEL_RATIO if KERNEL_RATIO > 0 else EFF_H
-VUMAT_NAME = os.environ.get('VUMAT_NAME', 'VUMAT_DDM_multiple_DDcycle_w3d.for' if KERNEL_RATIO > 0
-                            else 'VUMAT_DDM_multiple_DDcycle.for')
+# ---- 결합 설정: 규장 선배 개선판으로 고정 (12/18/2026) ----------------------------------------------------
+#   슬립 분포 Cai (코어 a = 400 b = 요소 100 b 의 4 배, 4a 에서 자름) + 세그먼트 끝 3차원 거리 (_w3d VUMAT / UMAT),
+#   FE 응력은 요소 중심 사이 선형 보간, DD 쌍 힘은 r_s = 6a 안에서만 (코어 a 몫을 빼고).
+#   원래 방식(균일 원판 200 b · 요소값 · r_s 200 b)은 검증 드라이버(tests/verify*)에서만 비교용으로 재현합니다.
+EFF_H = 400.0                 # a: 슬립 분포의 코어 = DD 쌍 힘에서 빼는 코어 (FEM_DD_EffectiveHeight 자리)
+SEG_TOL = 6.0 * EFF_H         # r_s: DD 가 쌍 힘을 직접 계산하는 거리 (FEM_DD_ForceSegTol 자리)
+KERNEL_RATIO = 4.0            # 분포를 4a 에서 자름 (파일의 EffSlip = 4a)
+STRESS_INTERP = True
+os.environ['DDM_KERNEL_RATIO'] = repr(KERNEL_RATIO)     # read by the _w3d VUMAT and the UMAT
+VUMAT_CUT = EFF_H * KERNEL_RATIO
+VUMAT_NAME = os.environ.get('VUMAT_NAME', 'VUMAT_DDM_multiple_DDcycle_w3d.for')
 # ParaDiS: rann = 2 * rTol (Initialize.cc:560), 6.8 b for this deck
 RANN = float(os.environ.get('RANN', '6.8'))
 # 'Proximity' to go back to what the earlier runs used
@@ -247,8 +240,8 @@ if __name__ == "__main__":
         ROOT, "extensions", "eig_fem", "eig_fem_dis", "abaqus",
         VUMAT_NAME)
     print('    + user subroutine: %s' % state["umatname"])
-    print('    + IMPROVED = %s: KERNEL_RATIO = %g (VUMAT cut %.0f b, a = %.0f b), STRESS_INTERP = %s, r_s = %.0f b'
-          % (IMPROVED, KERNEL_RATIO, VUMAT_CUT, EFF_H, STRESS_INTERP, SEG_TOL))
+    print('    + 개선판 (고정): KERNEL_RATIO = %g (VUMAT cut %.0f b, a = %.0f b), STRESS_INTERP = %s, r_s = %.0f b'
+          % (KERNEL_RATIO, VUMAT_CUT, EFF_H, STRESS_INTERP, SEG_TOL))
     print('    + EffSlip = %.1f b, erate = %.3e /s, %d cycles'
           % (state["EffSlip"], ERATE, N_STEP))
 
