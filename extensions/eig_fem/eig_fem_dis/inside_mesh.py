@@ -58,7 +58,7 @@ class InsideMesh:
             return ok
         E = self.X[e[t]]
         x = np.zeros((len(t), 3))
-        for _ in range(8):
+        for _ in range(50):          # (12/22/2026) was 8: a distorted (curved) element did not converge -> called outside
             f = 1.0 + x[:, None, :]*_S[None]
             r = np.einsum('ni,nij->nj', 0.125*f.prod(axis=2), E) - P[t]
             d = np.stack([0.125*_S[None, :, 0]*f[:, :, 1]*f[:, :, 2], 0.125*_S[None, :, 1]*f[:, :, 0]*f[:, :, 2],

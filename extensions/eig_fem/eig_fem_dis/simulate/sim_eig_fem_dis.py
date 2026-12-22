@@ -23,6 +23,7 @@ from framework.disnet_manager import DisNetManager
 from pydis.util.plastic_strain import (segment_positions, old_positions_for,
                                        swept_area_vector)
 from eig_fem_dis import topo_slip as _topo
+from eig_fem_dis import rn_check_py as _rnpy
 
 try:
     import matplotlib.pyplot as plt
@@ -253,7 +254,8 @@ class SimulationDriver(SimulateNetwork):
             print("[RN] fem_node_feedback is off; the FEM is not listened to")
             return
 
-        seen = pp.read_rn_check()
+        seen = pp.read_rn_check()          # the kernel's rows: read (and emptied) always; kept only for the kernels below
+        seen = self._rn_python(pp, seen, state)
         G = DM.get_disnet(DisNet)
         tags = np.asarray(DM.export_data()['nodes']['tags'], dtype=int)
         if not seen:
@@ -306,6 +308,35 @@ class SimulationDriver(SimulateNetwork):
         print("[RN] %d nodes: %d left the body, %d pinned by the FEM, "
               "%d projected onto the surface, %d unpinned"
               % (len(tags), left, pinned, projected, unpinned))
+
+    def _rn_python(self, pp, kernel_rows, state):
+        """rn_check worked out here (rn_check_py.py), from the files the kernel read in this exchange
+        (rn_matrix.txt, Data_segs.txt) and the mesh it reads (OriginalCoordNodes.txt).  The kernel's rules, except
+        rule 4: a one-arm surface node outside the mesh is put where its arm really leaves the mesh (whole mesh, true
+        C3D8 shapes) instead of on a face plane of the neighbour's element, and with no 80 b minimum -- an arm left
+        shorter than minseg is merged by remesh at the next step.
+
+        The damage and dualPhase kernels keep their own rows for now: the Python side does not know which elements
+        are deleted, nor which are the second phase (flag 7).
+
+        Checked in a copy (~/rncheck_1222): the kernel's rules reproduced row for row in 1277 exchanges of three
+        runs (03 Standard / Explicit, 01 Standard), stress-strain byte-identical with the runs before; with this rule
+        the nodes left outside the mesh, summed over a run, went 314 -> 5, 110 -> 2, 1818 -> 4.  (12/22/2026, junho)
+        """
+        name = os.path.basename(str(state.get('umatname', '')))
+        if 'damage' in name or 'dualPhase' in name:
+            if not getattr(self, '_rn_kernel_said', False):
+                print('[RN] %s: rn_check rows from the kernel (deleted / second-phase elements are not known here)' % name)
+                self._rn_kernel_said = True
+            return kernel_rows
+        if getattr(self, '_rnpy', None) is None:
+            self._rnpy = _rnpy.RnCheck(pp._p(''), min_arm_new=0.0)
+        rows, why = self._rnpy.rows(pp._p('rn_matrix.txt'), pp._p('Data_segs.txt'))
+        cnt = {}
+        for w in why.values():
+            cnt[w] = cnt.get(w, 0) + 1
+        print('[RN] rn_check (python): ' + ' '.join('%s=%d' % kv for kv in sorted(cnt.items())))
+        return rows
 
     def surface_cleanup(self, DM: DisNetManager, state: dict):
         """Throw away what has left the body, as the MATLAB driver does.
