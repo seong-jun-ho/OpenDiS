@@ -36,6 +36,8 @@ export DDM_STD_DU_SCALE=${DDM_STD_DU_SCALE:-1.0}
 # spin: 이 예제의 Explicit VUMAT 은 소성 spin 으로 결정을 회전시킴 -> 기본 1 (검증 케이스는 0, 12/15)
 export DDM_STD_SPIN=${DDM_STD_SPIN:-1}
 TOOL=$C/../../tests/verify1_edge_dislocation_in_cylinder/make_standard_deck.py
+# (12/23/2026) FE: abaqus (기본) 또는 moose (run.sh 의 SOLVER=moose). moose 는 이 덱·이 UMAT 을 그대로 쓰고 평형만 MOOSE
+export DDM_FE=${DDM_FE:-abaqus}
 
 # (12/18/2026) 재개: 창 DDM_STD_SAVE 개(기본 10)마다 _run_<태그>/resume/ 에 FE 상태(umat_state.bin)와
 # DD 상태(전위망·드라이버)를 같이 저장합니다.  죽은 런은 같은 태그·같은 설정으로
@@ -45,6 +47,7 @@ TOOL=$C/../../tests/verify1_edge_dislocation_in_cylinder/make_standard_deck.py
 # 첫 창(K 증분)은 복원용).
 export DDM_STD_SAVE=${DDM_STD_SAVE:-10}
 if [ "${RESUME:-0}" = 1 ]; then
+  [ "$DDM_FE" = moose ] && { echo "재개(RESUME=1)는 아직 ABAQUS 로만 됩니다 (SOLVER=std)."; exit 1; }
   [ -s "$D/resume/commit.txt" ] || { echo "$D/resume/ 에 저장된 상태가 없어 이어갈 수 없습니다."; exit 1; }
   read KW KS < "$D/resume/commit.txt"
   T=$(date +%m%d_%H%M%S); OLD=$D/ABAQUS/before_resume_$T; mkdir -p "$OLD"
@@ -67,7 +70,7 @@ cp "$C/ABAQUS/"* "$D/ABAQUS/"
 cp "$D/ABAQUS/box.inp" "$D/ABAQUS/box_explicit.inp"
 python3 "$TOOL" "$D/ABAQUS/box_explicit.inp" "$D/ABAQUS/box.inp" 1e-4 $DDM_STD_K 1000. || exit 1
 fi
-echo "host=$(hostname)  abaqus=$(which abaqus || echo NONE)"
+echo "host=$(hostname)  fe=$DDM_FE  abaqus=$(which abaqus || echo NONE)"
 echo "load=$MODE  cycles=$N_STEP  erate=$ERATE  K=$DDM_STD_K  du_scale=$DDM_STD_DU_SCALE  spin=$DDM_STD_SPIN  umat=$VUMAT_NAME  dir=$D"
 
 cd "$D"
@@ -76,5 +79,12 @@ python3 -u frank_read_ddm.py > run.log 2>&1
 echo "### exit=$?  wall=$(( $(date +%s) - start )) s"
 grep -iE 'Traceback|Abaqus Error' run.log | head -3
 
+if [ "$DDM_FE" = moose ]; then
+  # 드라이버가 끝나면 ddm_std_moose 도 스스로 끝남 (ABAQUS_stop.flag). 남아 있으면 그 프로세스만 pid 로 끝냄
+  sleep 5; P=$(cat ABAQUS/fe.pid 2>/dev/null)
+  [ -n "$P" ] && kill -0 "$P" 2>/dev/null && { echo "ddm_std_moose ($P) 가 남아 있어 끝냄"; kill "$P"; }
+  python3 "$C/../extract_ss_moose.py" ABAQUS ss.csv "$MODE" && python3 "$C/../plot_ss.py" . "$MODE"
+else
 cp ABAQUS/box.odb box_read.odb && abaqus python "$C/../extract_ss.py" box_read.odb ss.csv "$MODE" && mv box_read.odb /tmp/box_read_$$.odb && python3 "$C/../plot_ss.py" . "$MODE"
+fi
 echo "DONE $(date +%H:%M:%S)  dir=$D"

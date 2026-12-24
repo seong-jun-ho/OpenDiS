@@ -114,6 +114,7 @@ bash post_case.sh <1-5> <before|after>    # 끝난 뒤 3절 표의 숫자
 ## 5-1. ABAQUS 고르기: Explicit(VUMAT) 또는 Standard(UMAT)
 
 런마다 `SOLVER` 로 고릅니다. 안 주면 Explicit 입니다.
+세 번째로 `SOLVER=moose` 가 있습니다: Standard 와 같은 덱·UMAT 을 쓰고 평형만 MOOSE 로 풉니다(5-4 절).
 
 ```bash
 SOLVER=std sbatch run.sh <태그>          # examples_ddm/ 의 예제
@@ -190,6 +191,48 @@ RESUME=1 sbatch run.sh <태그>                 # Explicit
 
 - Standard 03 · 04 가 비트 동일이 아닌 것은 복원 응력 σ = σ저장 + C(ε − ε저장) 의 반올림 때문입니다(1e-8 상대). Explicit 03 의 작은 차이는 원인을 따로 확인하지 않았습니다.
 - 덱의 `*Restart` 카드는 띄우기 전에 들어가야 합니다(런 중에는 못 바꿈). 12/18 전에 만든 Explicit 런은 재개할 수 없습니다.
+
+---
+
+## 5-4. FE 를 MOOSE 로: `SOLVER=moose` (12/23)
+
+ABAQUS 대신 MOOSE 로 FE 를 풉니다. **Standard 판과 같은 덱·같은 UMAT**(`UMAT_DDM_standard.for`, 고치지 않음)을 쓰고, 증분마다의 평형만 MOOSE 가 합니다. DD 쪽(드라이버·`prod_protocol.py`·교환 파일·플래그)은 그대로입니다.
+
+```bash
+SOLVER=moose sbatch run.sh <태그>                    # examples_ddm/01–03
+DDM_FE=moose python3 <드라이버>.py                   # 직접 부를 때: run_fe(state) 가 DDM_FE 를 봄 (기본 abaqus)
+```
+
+어떻게 붙어 있나 (`extensions/eig_fem/eig_fem_dis/moose/`):
+
+| 파일 | 하는 일 |
+|---|---|
+| `../fe_backend.py` | `run_fe(state)`: `state["fe_backend"]` 또는 `DDM_FE` 가 `abaqus`(기본)면 `run_abaqus`, `moose` 면 `run_moose` |
+| `run_moose.py` | Standard 덱(`box.inp`)에서 MOOSE 메시·덱을 만들고(`make_moose_deck.py`) `ddm_std_moose` 를 ABAQUS/ 폴더에서 띄움 |
+| `ddm_std_moose.f90` | UMAT 파일을 그대로 링크해 ABAQUS/Standard 처럼 부르는 프로그램: 증분마다 UEXTERNALDB(LOP=1) → UAMP → UMAT → UEXTERNALDB(LOP=2). 평형은 상주 MOOSE 프로세스에 맡김(아래) |
+| `app/`, `deck_template.i`, `build_moose.sh` | 규장 선배의 MOOSE 앱(DdmExchange, ExchangePrestressEigenstrain, DdmExchangeLoad, HourglassStiffnessHex8)과 덱, 설치·빌드 (DD_MOOSE_test_cases 12/02 의 `fe_moose/` 에서 정적 모드만) |
+
+- 한 증분: UMAT 을 Δε = −ε_n 으로 한 번 임시 호출해 "총변형률 0 일 때의 응력" s_init 을 얻고, MOOSE 가 div(C:ε(u) + s_init) = 0 을 윗면 변위(UAMP 진폭)와 함께 풀어 요소 변형률 ε_n+1 을 돌려주면, UMAT 을 Δε = ε_n+1 − ε_n 으로 다시 불러 확정합니다(규장 선배 `ddm_static.f90` 방식). MOOSE 는 런 내내 한 프로세스이고 강성행렬 분해를 재사용합니다.
+- 요소: HEX8 1점 적분 + Flanagan–Belytschko 강성 hourglass(계수 1e-3 (λ+2μ)). ABAQUS 덱은 C3D8R + `hourglass=ENHANCED` 라 hourglass 처리는 다릅니다.
+- `ddm_std_moose.log`: 증분마다 UMAT 응력과 MOOSE 응력의 최대 차이. spin(`DDM_STD_SPIN=1`)이면 UMAT 의 응력 갱신이 C 에 작은 회전이 붙은 것이라 0 이 아닙니다(예제 01 에서 최대 1.4e-3 MPa).
+- 응력–변형률: odb 대신 `ABAQUS/moose_ss.csv`(창마다 윗면 변위와 요소 응력의 부피 평균) → `examples_ddm/extract_ss_moose.py`. 면에만 힘이 걸리면 부피 평균 응력 = 반력 합 / 면적입니다.
+
+처음 한 번 설치 (TGM 에서 잰 값: 3 코어 51 분, Miniforge + conda 환경 9.0 GB, MOOSE 소스·빌드 1.6 GB):
+
+```bash
+cd extensions/eig_fem/eig_fem_dis/moose
+MOOSE_DEV=$HOME/moose_dev sbatch build_moose.sh     # Miniforge, MOOSE(커밋 3904c64d), conda 환경 moose, 앱 ddm_fe-opt
+bash build_wrapper.sh                               # ddm_std_moose (ifort: UMAT 이 IFPORT 를 씀)
+```
+
+다른 곳에 깔았으면 `DDM_MOOSE_APP`(앱 경로), `DDM_MOOSE_CONDA`(Miniforge 경로)를 주세요.
+
+예제 01 (150 사이클, erate 1e7, K = 10, spin 1) ABAQUS Standard 와 비교 (12/23):
+- 같은 변형률에서 응력 차이: ε 0.28 % 까지 최대 0.07 %. 그 뒤(DD 궤적이 갈라진 뒤)는 곡선의 톱니가 어긋나 최대 0.63 % (ε 0.293 %, 1.26 MPa). 전 구간 평균 −0.02 %, rms 0.10 %.
+- 창 1–80 은 하중 이력이 같아 창별 응력 차이 0.04 % 이내. 노드 수는 사이클 19 부터 하나씩 달라지고, DD 시간 간격이 사이클 82 부터 달라져 그 뒤로는 창당 하중이 갈라집니다(같은 변형률로 비교해야 함).
+- 끝(사이클 149): 노드 90 → 87, 밀도 9.24e13 → 8.97e13 m⁻². 시간은 ABAQUS 317 s, MOOSE 293–382 s(같은 런을 두 번, 노드에 따라 다름).
+
+아직 안 되는 것: 재개(`RESUME=1`), damage UMAT(예제 04), 석출물(05), MOOSE 여러 프로세스, 덱이 C3D8R/C3D8 이 아니거나 `*Boundary` 가 대칭·고정·값 지정(진폭은 값 1)이 아닌 경우.
 
 ---
 

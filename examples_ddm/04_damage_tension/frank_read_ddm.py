@@ -59,7 +59,7 @@ from eig_fem_dis.prod_protocol import ProdProtocol              # noqa: E402
 from eig_fem_dis import CalForce as CalForce_withSurface        # noqa: E402
 from eig_fem_dis import TimeIntegration_rmax             # noqa: E402
 from eig_fem_dis import MobilityLaw as MobilityLaw_withSurface  # noqa: E402
-from eig_fem_dis import run_abaqus, DDM_codes                   # noqa: E402
+from eig_fem_dis import run_fe, DDM_codes                       # noqa: E402
 from eig_fem_dis.abaqus.modules.set_params import set_params    # noqa: E402
 
 SHARED_DATA = os.environ.get('SHARED_DATA', 'frank_read_sources.data')
@@ -250,7 +250,7 @@ if __name__ == "__main__":
         stress_scale=1.0e6, snapshot_dir="sample_run", interp=STRESS_INTERP)
     state["_prod_protocol"].init_flags()
 
-    run_abaqus(state)
+    run_fe(state)          # FE: DDM_FE = abaqus (기본) 또는 moose (run.sh 의 SOLVER=moose, 12/23)
     main()
 
     os.makedirs('output', exist_ok=True)

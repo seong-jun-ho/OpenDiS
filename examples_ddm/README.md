@@ -26,7 +26,7 @@ sbatch run.sh full                     # 전체 3000 사이클
 bash run.sh test                       # Slurm 없이 이 셸에서 (끝날 때까지 기다림)
 ```
 
-ABAQUS/Standard(UMAT)로 돌리려면 앞에 `SOLVER=std` 를 붙입니다(예: `SOLVER=std N_STEP=300 sbatch run.sh std_quick`). 안 붙이면 Explicit(VUMAT)입니다. 05(석출물)는 Explicit 만 됩니다. 고르는 기준은 맨 위 `README_DDM.md` 5-1 절에 있습니다.
+ABAQUS/Standard(UMAT)로 돌리려면 앞에 `SOLVER=std` 를 붙입니다(예: `SOLVER=std N_STEP=300 sbatch run.sh std_quick`). 안 붙이면 Explicit(VUMAT)입니다. 05(석출물)는 Explicit 만 됩니다. FE 를 ABAQUS 대신 MOOSE 로 풀려면 `SOLVER=moose` 입니다(01–03, 맨 위 `README_DDM.md` 5-4 절). 고르는 기준은 맨 위 `README_DDM.md` 5-1 절에 있습니다.
 
 `run.sh` 는 `_run_<태그>/` 를 새로 만들어 거기서 돕니다. 같은 태그가 이미 있으면 멈추니 다른 태그를 주세요. `run.sh` 안의 TGM 전용 두 줄(`module add …`, `/TGM/local/bin`)은 다른 서버에서 바꾸세요.
 

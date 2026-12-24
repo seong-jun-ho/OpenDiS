@@ -28,8 +28,8 @@ C=${SLURM_SUBMIT_DIR:-$(cd "$(dirname "$0")" && pwd)}
 # 어느 ABAQUS 로 돌릴지 (12/17/2026): SOLVER=exp (기본, Explicit + VUMAT) 또는 SOLVER=std (Standard + UMAT)
 case "${SOLVER:-exp}" in
   exp|vumat) ;;
-  std|umat) echo "이 예제는 SOLVER=exp 만 됩니다: 석출물(dualPhase) UMAT 이 없습니다."; exit 1 ;;
-  *) echo "SOLVER 는 exp 또는 std 입니다 (지금: $SOLVER)"; exit 1 ;;
+  std|umat|moose) echo "이 예제는 SOLVER=exp 만 됩니다: 석출물(dualPhase) UMAT 이 없습니다."; exit 1 ;;
+  *) echo "SOLVER 는 exp, std, moose 중 하나입니다 (지금: $SOLVER)"; exit 1 ;;
 esac
 MODE=$(cat "$C/LOAD_MODE")                 # tension, compression, shear
 TAG=${1:-run}

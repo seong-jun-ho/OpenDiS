@@ -25,11 +25,13 @@ unset SLURM_NTASKS SLURM_NPROCS SLURM_NTASKS_PER_NODE SLURM_TASKS_PER_NODE \
 export MPI_LOCALNRANKS=1
 
 C=${SLURM_SUBMIT_DIR:-$(cd "$(dirname "$0")" && pwd)}
-# 어느 ABAQUS 로 돌릴지 (12/17/2026): SOLVER=exp (기본, Explicit + VUMAT) 또는 SOLVER=std (Standard + UMAT)
+# 무엇으로 돌릴지 (12/17/2026): SOLVER=exp (기본, ABAQUS Explicit + VUMAT) 또는 SOLVER=std (ABAQUS Standard + UMAT)
+# (12/23/2026) SOLVER=moose: Standard 와 같은 덱·같은 UMAT, 평형만 ABAQUS 대신 MOOSE (eig_fem_dis/moose/, README_DDM.md 5-2)
 case "${SOLVER:-exp}" in
   exp|vumat) ;;
   std|umat) exec bash "$C/run_std.sh" "$@" ;;
-  *) echo "SOLVER 는 exp 또는 std 입니다 (지금: $SOLVER)"; exit 1 ;;
+  moose) echo "이 예제는 SOLVER=moose 가 안 됩니다: MOOSE 판은 기본 UMAT(UMAT_DDM_standard.for)만 있고 damage UMAT 이 없습니다."; exit 1 ;;
+  *) echo "SOLVER 는 exp, std, moose 중 하나입니다 (지금: $SOLVER)"; exit 1 ;;
 esac
 MODE=$(cat "$C/LOAD_MODE")                 # tension, compression, shear
 TAG=${1:-run}
