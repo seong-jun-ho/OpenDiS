@@ -128,14 +128,15 @@ SOLVER=std bash post_case.sh 3 after
 | 응력 | 관성 때문에 진동함. 정지 구간을 평균해서 읽음 | 창마다 평형. 진동 없음 |
 | 하중 | 창마다 `FEM_Du` 전부가 아니라 일부만 움직임(예제 01 은 0.7 배, 덱마다 다름) | 창마다 `FEM_Du` 그대로 |
 | 손상 | 됨 | 됨 (`UMAT_DDM_standard_damage.for`) |
-| 석출물(dualPhase), 압입(indent) | 됨 | 없음 |
-| 중간부터 다시 시작 | 이 트리에서는 시험 안 함 | 안 됨 |
+| 석출물(dualPhase) | 됨 | 됨 (`UMAT_DDM_standard_dualPhase.for`, 12/24) |
+| 압입(indent) | 됨 | 없음 |
+| 중간부터 다시 시작 | `RESUME=1` (5-3 절) | `RESUME=1` (5-3 절) |
 
 - **Standard 덱의 hourglass 는 ENHANCED 가 기본입니다 (12/17).** C3D8R 에 사용자 재료를 쓰면 이 값을 정해 줘야 합니다. 예전에는 강성 = G 를 넣었습니다(`DDM_HOURGLASS=1` 로 되돌림, 숫자는 G 의 배율). 전위가 많은 1e15 덱에서 C3D8I 와 비교한 요소 응력 차이는 G 6.4 %, 0.005 G 6.1 %, ENHANCED 1.1 % 였습니다. 평균 응력에는 차이가 안 나타납니다.
   - 해석해와의 오차(G → ENHANCED): ① 안 지나간 쪽 0.9 / 0.7 / 0.8 → 0.5 / 0.5 / 0.7 %, 지나간 쪽 0.5 / 0.3 / 0.4 → 0.1 / 0.1 / 0.4 %. ② 평균 0.3 → 0.2 %, 최대 0.6 → 0.5 %.
   - 예제 01(10⁷ /s, ε 0.8 %)의 응력은 평균 −0.2 %, 최대 1.2 % 차이로, 같은 설정끼리 흩어지는 폭(±1.5 %) 안입니다.
 - **Standard 가 나은 경우:** 하중이 느린(준정적) 런, 응력 값 자체나 해석해와의 비교가 중요한 런, 진동이 커지는 런.
-- **Explicit 이 나은 경우:** 석출물·압입, 손상으로 요소가 많이 무너지는 런, 실제로 관성이 중요한 런, 예전 Explicit 결과와 비교하는 런.
+- **Explicit 이 나은 경우:** 압입, 손상으로 요소가 많이 무너지는 런, 실제로 관성이 중요한 런, 예전 Explicit 결과와 비교하는 런.
 - **속도는 케이스마다 다릅니다.** 같은 노드에서 쟀을 때 예제 01 은 비슷했고, 예제 04(손상, 300 사이클)는 Explicit 이 832–866 초, Standard 가 1976 초였습니다. 긴 런은 20–50 사이클만 둘 다 돌려 보고 고르세요.
 - 서로 비교할 런끼리는 같은 쪽으로 맞추세요. 하중과 진동이 달라 값이 조금씩 다릅니다.
 
@@ -170,6 +171,7 @@ RESUME=1 sbatch run.sh <태그>                 # Explicit
 - 저장: 창 `DDM_STD_SAVE` 개(기본 10)마다 UMAT 이 `ABAQUS/umat_state.bin` 을 쓰고 차례를 넘기면, 드라이버가 출력 파일을 읽기 전에 자기 상태(`dd_state.pickle`: 전위망 · state · 카운터 · 난수)와 그 창의 FE 출력을 같이 `_run_<태그>/resume/` 에 둡니다(`commit.txt` 를 마지막에 써서 반쯤 쓴 묶음은 안 씀).
 - 잇기: 새 ABAQUS 잡의 첫 창(K 증분)이 복원용입니다. 첫 증분에 면을 저장된 변위로 옮기고 응력 = 저장값 + C(변형률 − 저장 변형률), 지워진 요소(damage)는 지워진 채로. 그 뒤 창 번호를 이어서 교환합니다. 죽은 잡 파일은 `ABAQUS/before_resume_<시각>/` 으로 옮기고, 새 odb 는 다시 `ABAQUS/box.odb` 입니다(시간 0 부터, 프레임 1 = 저장된 창).
 - 코드: `UMAT_DDM_standard.for`, `UMAT_DDM_standard_damage.for` (ParaDiS 의 `mk_umat_resume.py` 를 옮김), `sim_eig_fem_dis.py` 의 `_resume_save` · `_resume_load`, 예제의 `run_std.sh`.
+- **MOOSE (`SOLVER=moose`, 12/24):** 같은 방법입니다. 상태 파일은 UMAT 이 쓰고 읽으며, 새 잡에서 MOOSE 가 새로 뜨고 복원 창도 보통 창처럼 풉니다(임시 호출이 s_init = 저장 응력 − C 저장 변형률 을 주므로, 면을 저장된 변위로 두면 저장된 변형률이 돌아옴). `moose_ss.csv` 는 저장된 창까지 되돌려 놓고 이어 씁니다. `RESUME=1 SOLVER=moose sbatch run.sh <태그>`.
 
 **Explicit (VUMAT).** 동적이라 속도까지 필요하므로 ABAQUS 재시작 파일로 이어 갑니다(`abaqus … recover`, 같은 odb 에 이어 씀).
 - 저장: `run.sh` 가 덱의 `*Restart` 를 창 `DDM_VX_SAVE` 개(기본 10)마다 쓰게 바꿉니다(overlay). 재시작 시점은 창 가운데 아무 데나 떨어지므로, 드라이버는 창을 넘길 때마다 상태와 그 창의 입력(`Data_segs.txt` · `rn_matrix.txt` · `FEM_deltaU.txt`)을 `_run_<태그>/resume_x/w_<창>/` 에 둡니다(최근 `DDM_VX_RING` 개, 기본 35).
@@ -190,16 +192,30 @@ RESUME=1 sbatch run.sh <태그>                 # Explicit
 | 04 damage · Explicit | 236 → 창 230 가운데(재시작 2.300e-2) | DD 260 스텝 비트 동일, 지워진 요소 수 같음(8 → 26) |
 
 - Standard 03 · 04 가 비트 동일이 아닌 것은 복원 응력 σ = σ저장 + C(ε − ε저장) 의 반올림 때문입니다(1e-8 상대). Explicit 03 의 작은 차이는 원인을 따로 확인하지 않았습니다.
+- **12/22–12/24 사이 Standard 재개는 첫 스텝에서 죽었습니다.** 12/22 에 rn_check 를 Python 으로 옮긴 뒤(`apply_rn_check`)로는 그 창의 `rn_matrix.txt` · `Data_segs.txt` 도 있어야 하는데, 재개 묶음에 없었습니다(`FileNotFoundError: ABAQUS/rn_matrix.txt`). 12/24 부터 `_resume_save` 가 둘을 같이 두고 `run_std.sh` 가 되돌립니다. 그 전에 만든 `resume/` 로는 이어갈 수 없습니다(`run_std.sh` 가 경고).
+
+**검증 (12/24, 지금 코드, 예제 기본 설정).** 무중단 런과 비교.
+
+| 예제 · FE | 죽은 스텝 → 이어간 창 | 무중단 런과 |
+|---|---|---|
+| 01 인장 · MOOSE | 35 → 30 | 60 창 응력 · 변위 비트 동일 |
+| 03 핵생성 · MOOSE | 335 → 330 | 360 창까지 응력 · 변위 비트 동일, 전위 출력(Dis_Segs 331–359) 같음, 핵생성 시점(342) 같음 |
+| 04 damage · MOOSE | 235 → 230 | 지워진 요소 수 같음(창 240 · 250 · 260 · 270: 47 · 57 · 71 · 73), 응력 차 1e-8 MPa(출력 끝자리) |
+| 01 인장 · Standard | 35 → 30 | 창 번호를 맞추면 응력 차 1e-8 MPa(odb 자릿수), 면 변위 · DD 밀도 같음 |
+| 03 핵생성 · Standard | 335 → 330 | 30 창 응력 같음, 핵생성 342 · 359 같음, 노드 수 같음 |
+
+- MOOSE 는 처음에 03 에서 창 342(재개 뒤 첫 핵생성)부터 갈라졌습니다(끝 0.19 %). 재개끼리는 비트까지 같아서 결정론적이었고, ABAQUS 재개는 같은 자리에서 안 갈라졌습니다. 래퍼가 들고 있는 요소 변형률과 UMAT 이 저장하는 값(STRAN + DSTRAN)이 마지막 비트에서 다를 수 있어서, 래퍼가 자기 값을 `moose_state.bin` 에 같이 저장해 되돌리게 하니 갈라지지 않았습니다(복원 창에서는 MOOSE 를 부르지 않음, 5-4 절).
 - 덱의 `*Restart` 카드는 띄우기 전에 들어가야 합니다(런 중에는 못 바꿈). 12/18 전에 만든 Explicit 런은 재개할 수 없습니다.
 
 ---
 
 ## 5-4. FE 를 MOOSE 로: `SOLVER=moose` (12/23)
 
-ABAQUS 대신 MOOSE 로 FE 를 풉니다. **Standard 판과 같은 덱·같은 UMAT**(`UMAT_DDM_standard.for`, 고치지 않음)을 쓰고, 증분마다의 평형만 MOOSE 가 합니다. DD 쪽(드라이버·`prod_protocol.py`·교환 파일·플래그)은 그대로입니다.
+ABAQUS 대신 MOOSE 로 FE 를 풉니다. **Standard 판과 같은 덱·같은 UMAT**(고치지 않음)을 쓰고, 증분마다의 평형만 MOOSE 가 합니다. DD 쪽(드라이버·`prod_protocol.py`·교환 파일·플래그)은 그대로입니다. 예제 01–05 와 재개(`RESUME=1`, 5-3 절)가 됩니다(04 · 05 · 재개는 12/24).
 
 ```bash
-SOLVER=moose sbatch run.sh <태그>                    # examples_ddm/01–03
+SOLVER=moose sbatch run.sh <태그>                    # examples_ddm/01–05
+RESUME=1 SOLVER=moose sbatch run.sh <태그>           # 죽은 런 잇기 (5-3 절)
 DDM_FE=moose python3 <드라이버>.py                   # 직접 부를 때: run_fe(state) 가 DDM_FE 를 봄 (기본 abaqus)
 ```
 
@@ -208,21 +224,25 @@ DDM_FE=moose python3 <드라이버>.py                   # 직접 부를 때: ru
 | 파일 | 하는 일 |
 |---|---|
 | `../fe_backend.py` | `run_fe(state)`: `state["fe_backend"]` 또는 `DDM_FE` 가 `abaqus`(기본)면 `run_abaqus`, `moose` 면 `run_moose` |
-| `run_moose.py` | Standard 덱(`box.inp`)에서 MOOSE 메시·덱을 만들고(`make_moose_deck.py`) `ddm_std_moose` 를 ABAQUS/ 폴더에서 띄움 |
+| `run_moose.py` | Standard 덱(`box.inp`)에서 MOOSE 메시·덱을 만들고(`make_moose_deck.py`) UMAT 에 맞는 실행 파일을 ABAQUS/ 폴더에서 띄움: `UMAT_DDM_standard.for` → `ddm_std_moose`, `_damage` → `ddm_std_moose_damage`, `_dualPhase` → `ddm_std_moose_dualPhase` |
 | `ddm_std_moose.f90` | UMAT 파일을 그대로 링크해 ABAQUS/Standard 처럼 부르는 프로그램: 증분마다 UEXTERNALDB(LOP=1) → UAMP → UMAT → UEXTERNALDB(LOP=2). 평형은 상주 MOOSE 프로세스에 맡김(아래) |
-| `app/`, `deck_template.i`, `build_moose.sh` | 규장 선배의 MOOSE 앱(DdmExchange, ExchangePrestressEigenstrain, DdmExchangeLoad, HourglassStiffnessHex8)과 덱, 설치·빌드 (DD_MOOSE_test_cases 12/02 의 `fe_moose/` 에서 정적 모드만) |
+| `app/`, `deck_template.i`, `build_moose.sh` | 규장 선배의 MOOSE 앱(DdmExchange, ExchangePrestressEigenstrain, DdmExchangeLoad, HourglassStiffnessHex8)과 덱, 설치·빌드 (DD_MOOSE_test_cases 12/02 의 `fe_moose/` 에서 정적 모드만). 12/24 에 ExchangeScaledElasticityTensor(요소별 강성 배율) 추가 |
+| `../abaqus/make_dualphase_umat.py` | `UMAT_DDM_standard.for` 에 석출물 VUMAT 규칙을 넣어 `UMAT_DDM_standard_dualPhase.for` 를 만듦 (05, ABAQUS Standard 도 이것을 씀) |
 
 - 한 증분: UMAT 을 Δε = −ε_n 으로 한 번 임시 호출해 "총변형률 0 일 때의 응력" s_init 을 얻고, MOOSE 가 div(C:ε(u) + s_init) = 0 을 윗면 변위(UAMP 진폭)와 함께 풀어 요소 변형률 ε_n+1 을 돌려주면, UMAT 을 Δε = ε_n+1 − ε_n 으로 다시 불러 확정합니다(규장 선배 `ddm_static.f90` 방식). MOOSE 는 런 내내 한 프로세스이고 강성행렬 분해를 재사용합니다.
 - 요소: HEX8 1점 적분 + Flanagan–Belytschko 강성 hourglass(계수 1e-3 (λ+2μ)). ABAQUS 덱은 C3D8R + `hourglass=ENHANCED` 라 hourglass 처리는 다릅니다.
 - `ddm_std_moose.log`: 증분마다 UMAT 응력과 MOOSE 응력의 최대 차이. spin(`DDM_STD_SPIN=1`)이면 UMAT 의 응력 갱신이 C 에 작은 회전이 붙은 것이라 0 이 아닙니다(예제 01 에서 최대 1.4e-3 MPa).
 - 응력–변형률: odb 대신 `ABAQUS/moose_ss.csv`(창마다 윗면 변위와 요소 응력의 부피 평균) → `examples_ddm/extract_ss_moose.py`. 면에만 힘이 걸리면 부피 평균 응력 = 반력 합 / 면적입니다.
+- **damage (04):** UMAT 이 SDV34 를 0 으로 만든 요소는 ABAQUS 처럼 그 증분 끝에 지워집니다. 다음 증분부터 UMAT 을 안 부르고 응력 0, MOOSE 에서는 그 요소의 강성(탄성·hourglass)에 1e-6 을 곱합니다(ABAQUS 는 요소를 아예 빼지만, MOOSE 는 남겨 두고 강성만 거의 없앰). 요소별 배율은 `moose_prestress.csv` 의 7 번째 수입니다. `ddm_std_moose.log` 마지막 열이 지워진 요소 수입니다.
+- **재개:** UMAT 이 상태를 복원하는 첫 창에서는 MOOSE 를 부르지 않습니다. 첫 증분에 저장된 변형률을 그대로 넘겨(응력 = 저장 응력, 정확히) 나머지 증분은 아무것도 안 바꿉니다(ABAQUS 의 뉴턴이 거기서 하는 일). 래퍼의 요소 변형률은 저장 창마다 `moose_state.bin` 에 비트 그대로 두고 재개 때 되돌립니다(5-3 절).
+- **석출물 (05):** 재료가 둘이면(기지·석출물) `make_moose_deck.py` 가 요소별 상수 `props_elem.txt` 를 만들어 UMAT 에 요소마다 자기 재료 상수를 넘깁니다. E · ν 는 재료끼리 같아야 합니다(MOOSE 재료는 하나). 석출물 규칙: PROPS(3) = 0 이면 그 요소엔 슬립이 안 들어가고 세그먼트가 연결되지 않으며 그 안의 노드는 flag 7, PROPS(4) 는 `Output_stress` 9 번째 열(`READ_MOBFLAG=1` 이 읽음).
 
 처음 한 번 설치 (TGM 에서 잰 값: 3 코어 51 분, Miniforge + conda 환경 9.0 GB, MOOSE 소스·빌드 1.6 GB):
 
 ```bash
 cd extensions/eig_fem/eig_fem_dis/moose
 MOOSE_DEV=$HOME/moose_dev sbatch build_moose.sh     # Miniforge, MOOSE(커밋 3904c64d), conda 환경 moose, 앱 ddm_fe-opt
-bash build_wrapper.sh                               # ddm_std_moose (ifort: UMAT 이 IFPORT 를 씀)
+bash build_wrapper.sh                               # ddm_std_moose, _damage, _dualPhase (ifort: UMAT 이 IFPORT 를 씀)
 ```
 
 다른 곳에 깔았으면 `DDM_MOOSE_APP`(앱 경로), `DDM_MOOSE_CONDA`(Miniforge 경로)를 주세요.
@@ -232,7 +252,20 @@ bash build_wrapper.sh                               # ddm_std_moose (ifort: UMAT
 - 창 1–80 은 하중 이력이 같아 창별 응력 차이 0.04 % 이내. 노드 수는 사이클 19 부터 하나씩 달라지고, DD 시간 간격이 사이클 82 부터 달라져 그 뒤로는 창당 하중이 갈라집니다(같은 변형률로 비교해야 함).
 - 끝(사이클 149): 노드 90 → 87, 밀도 9.24e13 → 8.97e13 m⁻². 시간은 ABAQUS 317 s, MOOSE 293–382 s(같은 런을 두 번, 노드에 따라 다름).
 
-아직 안 되는 것: 재개(`RESUME=1`), damage UMAT(예제 04), 석출물(05), MOOSE 여러 프로세스, 덱이 C3D8R/C3D8 이 아니거나 `*Boundary` 가 대칭·고정·값 지정(진폭은 값 1)이 아닌 경우.
+예제 02–05 ABAQUS Standard 와 비교 (12/24, 같은 설정 한 쌍씩: 02 · 04 · 05 는 erate 1e7 · 1500 창, 03 은 기본 1.5e8 · 500 창). 같은 변형률에서 MOOSE − ABAQUS:
+
+| 예제 | 탄성 · 초기 | 그 뒤 | 그 밖 |
+|---|---|---|---|
+| 02 전단 | −1.5 % (첫 창부터 일정) | −1.5 % 그대로 (γ 2.5 % 까지 최대 1.7 %) | 아래 hourglass |
+| 03 핵생성 | ε 6 % 까지 차이 0.000 % | 핵생성 뒤 최대 1.65 % (ε 7.76 %) | 첫 핵생성 둘 다 사이클 222, 222–272 의 8 번 중 7 번이 같은 사이클 |
+| 04 damage | 첫 삭제 전 같음 | −2.3 % 안팎 (ε 0.8–3.1 % 최대 2.5 %; 삭제가 몰리는 ε 0.32 % 에서 5.8 %, ε 0.30 % 에서 지워진 수 ABAQUS 138 · MOOSE 152) | 지워진 요소: 첫 삭제 둘 다 창 35, 창 50 에 55 · 55, 끝 162 · 161 |
+| 05 석출물 | ε 0.93 % 까지 최대 0.70 % | 끝부분 최대 2.35 % (DD 궤적이 갈라진 뒤) | 둘 다 Output_stress 9 열(이동도 플래그)을 읽음 |
+
+- **02 · 04 의 일정한 차이는 hourglass 처리 차이입니다.** 둘 다 굽힘이 섞입니다(02 는 옆면 자유인 전단, 04 는 요소가 지워져 구멍 난 몸체). 같은 FE 안에서 hourglass 만 바꿔도 비슷하게 움직입니다. 02 의 창 1 응력은 ABAQUS ENHANCED 4.767 / 1 G 4.806 / 0.01 G 4.689, MOOSE 1e-3 4.693 / 1e-2 4.734 / 1e-1 4.939 (윗면 0.25 b 당 MPa)라 MOOSE 기본값이 ABAQUS 0.01 G 와 0.1 % 안에서 겹칩니다. 04 도 ABAQUS 0.01 G 가 ENHANCED 보다 2.2–3.8 % 낮아 MOOSE 기본값(1.9–3.3 % 낮음)과 겹치고, MOOSE 1e-2 는 ABAQUS 1 G 와 겹칩니다. 순수 탄성(전위 없음) 전단의 연속체 값은 2차 요소 30³ 로 4.949, MOOSE 판 요소(1점 HEX8 + 1e-3, 10³)는 4.965 입니다.
+- 01 인장처럼 요소 크기에서 변형이 고른 경우엔 hourglass 가 안 걸려 차이가 없습니다(5-4 절 위, 12/23).
+- 걸린 시간(1 CPU): 02 ABAQUS 1693 s / MOOSE 2164 s, 03 441 / 642 s, 04 1126 / 2372 s, 05 1849 / 2276 s (ABAQUS 는 라이선스 대기 포함).
+
+아직 안 되는 것: MOOSE 여러 프로세스, 재료마다 E · ν 가 다른 덱, 덱이 C3D8R/C3D8 이 아니거나 `*Boundary` 가 대칭·고정·값 지정(진폭은 값 1)이 아닌 경우.
 
 ---
 

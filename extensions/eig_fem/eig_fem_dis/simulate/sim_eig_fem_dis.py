@@ -817,6 +817,11 @@ class SimulationDriver(SimulateNetwork):
     # run_std.sh RESUME=1 puts the FE half back into ABAQUS/ and starts a new Abaqus job with DDM_STD_RESUME=1;
     # DDM_RESUME=1 makes run() load the DD half and start at the saved step.
     _RESUME_FILES = ('Output_stress', 'Surface_stress', 'Output_link', 'rn_check', 'FEM_Dt')
+    # (12/24/2026) and that window's inputs from this side: apply_rn_check (Python rn_check, 12/22) reads rn_check
+    # together with the rn_matrix.txt / Data_segs.txt it was made from, at the first step after the resume
+    _RESUME_INPUTS = ('Data_segs.txt', 'rn_matrix.txt')
+    # (12/24/2026) FE backend moose: the wrapper's own element strains of the same window (ddm_std_moose.f90)
+    _RESUME_FE_EXTRA = ('moose_state.bin',)
 
     def _dd_dump(self, DM, state, window, istep):
         """everything the DD side needs to go on from step istep, in one dict (pickled in one go: shared objects stay shared)"""
@@ -894,6 +899,9 @@ class SimulationDriver(SimulateNetwork):
                 p = pp._p('%s%04d.txt' % (head, r + 1))
                 if os.path.exists(p):
                     shutil.copy2(p, new)
+        for name in self._RESUME_INPUTS + self._RESUME_FE_EXTRA:
+            if os.path.exists(pp._p(name)):
+                shutil.copy2(pp._p(name), new)
         dd, skipped = self._dd_dump(DM, state, k, istep)
         with open(os.path.join(new, 'dd_state.pickle'), 'wb') as f:
             pickle.dump(dd, f, protocol=pickle.HIGHEST_PROTOCOL)

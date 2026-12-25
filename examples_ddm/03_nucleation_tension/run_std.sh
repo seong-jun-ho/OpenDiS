@@ -44,10 +44,9 @@ export DDM_FE=${DDM_FE:-abaqus}
 #     RESUME=1 sbatch run_std.sh <태그>
 # 저장된 창 다음부터 새 ABAQUS 잡으로 이어갑니다 (ABAQUS 재시작 파일 불필요: nlgeom=NO 라 FE 가 선형).
 # 죽은 잡의 ABAQUS 파일은 ABAQUS/before_resume_<시각>/ 으로, 새 odb 는 다시 ABAQUS/box.odb (시간 0 부터,
-# 첫 창(K 증분)은 복원용).
+# 첫 창(K 증분)은 복원용).  (12/24/2026) SOLVER=moose 도 같은 방법: UMAT 이 같은 상태 파일을 쓰고 읽고, MOOSE 는 새로 뜸.
 export DDM_STD_SAVE=${DDM_STD_SAVE:-10}
 if [ "${RESUME:-0}" = 1 ]; then
-  [ "$DDM_FE" = moose ] && { echo "재개(RESUME=1)는 아직 ABAQUS 로만 됩니다 (SOLVER=std)."; exit 1; }
   [ -s "$D/resume/commit.txt" ] || { echo "$D/resume/ 에 저장된 상태가 없어 이어갈 수 없습니다."; exit 1; }
   read KW KS < "$D/resume/commit.txt"
   T=$(date +%m%d_%H%M%S); OLD=$D/ABAQUS/before_resume_$T; mkdir -p "$OLD"
@@ -59,6 +58,16 @@ if [ "${RESUME:-0}" = 1 ]; then
   done
   cp -p "$D/resume/umat_state.bin" "$D/ABAQUS/umat_state_resume.bin"
   cp -p "$D"/resume/*0001.txt "$D/ABAQUS/"
+  # (12/24/2026) 그 창의 DD 입력도 되돌림: Python rn_check(12/22)가 재개 첫 스텝에서 rn_check 를 이것들과 짝지어 읽음
+  for f in Data_segs.txt rn_matrix.txt; do
+    [ -f "$D/resume/$f" ] && cp -p "$D/resume/$f" "$D/ABAQUS/" || echo "경고: resume/$f 없음 (12/24 전 묶음) -> 재개 첫 스텝의 rn_check 가 실패합니다"
+  done
+  # (12/24/2026) MOOSE: 죽은 잡의 moose_ss.csv 는 저장된 창까지만 되돌려 놓고 새 잡이 거기에 이어 씀 (ddm_std_moose.log 는 통째로)
+  if [ "$DDM_FE" = moose ]; then
+    [ -f "$OLD/moose_ss.csv" ] && awk -F, -v k="$KW" 'NR == 1 || $1 + 0 <= k' "$OLD/moose_ss.csv" > "$D/ABAQUS/moose_ss.csv"
+    [ -f "$OLD/ddm_std_moose.log" ] && cp -p "$OLD/ddm_std_moose.log" "$D/ABAQUS/"
+    [ -f "$D/resume/moose_state.bin" ] && cp -p "$D/resume/moose_state.bin" "$D/ABAQUS/moose_state_resume.bin"   # 래퍼의 요소 변형률 (비트 그대로)
+  fi
   [ -e "$D/run.log" ] && mv "$D/run.log" "$D/run_before_resume_$T.log"
   export DDM_STD_RESUME=1 DDM_RESUME=1
   echo "재개: 창 $KW (DD 스텝 $KS) 다음부터.  죽은 잡의 파일 -> $OLD"

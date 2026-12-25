@@ -2,7 +2,11 @@
 # Every time step is one exchange window:  static equilibrium of  sigma = C : eps(u) + s_init,
 # HEX8, one-point integration + hourglass stiffness, small strain.
 #   s_init and the top displacement of the window come from the DdmExchange user object (files moose_prestress.csv, moose_go)
-#   reuse = true : the LU factorisation of the first step is reused in every later step (the matrix does not change)
+#   reuse = true : the LU factorisation of the first step is reused in every later step (the matrix does not change;
+#                  when it does -- an element deleted by the damage UMAT -- the old LU only preconditions the Krylov
+#                  solve, and is rebuilt after reuse_preconditioner_max_linear_its iterations)
+#   (12/24/2026, OpenDiS) values_per_element = 7: the pre-stress (6) and the element's stiffness factor, 1 or, for an
+#                  element the damage UMAT deleted, a small number (ExchangeScaledElasticityTensor, HourglassStiffnessHex8)
 #   watch_pid    : process id of the wrapper; MOOSE ends when that process is gone
 # Time has no meaning here (dt = 1 per window).  Nothing is carried from one step to the next.
 watch_pid = 0
@@ -73,18 +77,24 @@ hg_modulus = 103715.0      # lambda + 2 mu for E 70000, nu 0.33
     variable = disp_x
     coefficient = ${hg}
     modulus = ${hg_modulus}
+    exchange = exchange
+    scale_index = 6
   []
   [hy]
     type = HourglassStiffnessHex8
     variable = disp_y
     coefficient = ${hg}
     modulus = ${hg_modulus}
+    exchange = exchange
+    scale_index = 6
   []
   [hz]
     type = HourglassStiffnessHex8
     variable = disp_z
     coefficient = ${hg}
     modulus = ${hg_modulus}
+    exchange = exchange
+    scale_index = 6
   []
 []
 
@@ -92,7 +102,9 @@ hg_modulus = 103715.0      # lambda + 2 mu for E 70000, nu 0.33
 
 [Materials]
   [elasticity]
-    type = ComputeIsotropicElasticityTensor
+    type = ExchangeScaledElasticityTensor
+    exchange = exchange
+    scale_index = 6
     youngs_modulus = 70000
     poissons_ratio = 0.33
   []
@@ -115,7 +127,7 @@ hg_modulus = 103715.0      # lambda + 2 mu for E 70000, nu 0.33
   [exchange]
     # waits for moose_go at the beginning of every step, then reads its load and moose_prestress.csv
     type = DdmExchange
-    values_per_element = 6
+    values_per_element = 7
     watch_pid = ${watch_pid}
     execute_on = TIMESTEP_BEGIN
   []

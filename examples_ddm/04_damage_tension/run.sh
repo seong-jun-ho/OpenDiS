@@ -30,7 +30,7 @@ C=${SLURM_SUBMIT_DIR:-$(cd "$(dirname "$0")" && pwd)}
 case "${SOLVER:-exp}" in
   exp|vumat) ;;
   std|umat) exec bash "$C/run_std.sh" "$@" ;;
-  moose) echo "이 예제는 SOLVER=moose 가 안 됩니다: MOOSE 판은 기본 UMAT(UMAT_DDM_standard.for)만 있고 damage UMAT 이 없습니다."; exit 1 ;;
+  moose) export DDM_FE=moose; exec bash "$C/run_std.sh" "$@" ;;   # (12/24/2026) damage UMAT + 요소 삭제 (ddm_std_moose_damage)
   *) echo "SOLVER 는 exp, std, moose 중 하나입니다 (지금: $SOLVER)"; exit 1 ;;
 esac
 MODE=$(cat "$C/LOAD_MODE")                 # tension, compression, shear

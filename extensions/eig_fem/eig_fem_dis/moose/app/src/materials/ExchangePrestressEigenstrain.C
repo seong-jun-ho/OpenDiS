@@ -32,8 +32,9 @@ ExchangePrestressEigenstrain::computeQpEigenstrain()
   // values per element:  6 = one pre-stress for the element;  6 n (n > 1) = one per integration point in MOOSE's order;
   // 9 n (72 for HEX8 2x2x2) = n blocks of (x y z of the point, 6 values): the block whose point is nearest to this
   // integration point is used, so nothing depends on the order of the points.
+  // (12/24/2026) 7 = one pre-stress for the element + its stiffness factor (ExchangeScaledElasticityTensor).
   const unsigned int nv = _exchange.valuesPerElement();
-  unsigned int o = nv > 6 ? 6 * _qp : 0;
+  unsigned int o = nv > 7 ? 6 * _qp : 0;
   if (nv == 72) // 8 blocks of 9 (HEX8, 2x2x2); 48 = 8 blocks of 6 in MOOSE's order
   {
     Real best = std::numeric_limits<Real>::max();

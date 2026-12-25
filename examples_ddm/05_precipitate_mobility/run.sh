@@ -25,10 +25,12 @@ unset SLURM_NTASKS SLURM_NPROCS SLURM_NTASKS_PER_NODE SLURM_TASKS_PER_NODE \
 export MPI_LOCALNRANKS=1
 
 C=${SLURM_SUBMIT_DIR:-$(cd "$(dirname "$0")" && pwd)}
-# 어느 ABAQUS 로 돌릴지 (12/17/2026): SOLVER=exp (기본, Explicit + VUMAT) 또는 SOLVER=std (Standard + UMAT)
+# 무엇으로 돌릴지 (12/17/2026): SOLVER=exp (기본, ABAQUS Explicit + VUMAT) 또는 SOLVER=std (ABAQUS Standard + UMAT)
+# (12/24/2026) std 와 moose 도 됨: 석출물 UMAT UMAT_DDM_standard_dualPhase.for (abaqus/make_dualphase_umat.py), run_std.sh
 case "${SOLVER:-exp}" in
   exp|vumat) ;;
-  std|umat|moose) echo "이 예제는 SOLVER=exp 만 됩니다: 석출물(dualPhase) UMAT 이 없습니다."; exit 1 ;;
+  std|umat) exec bash "$C/run_std.sh" "$@" ;;
+  moose) export DDM_FE=moose; exec bash "$C/run_std.sh" "$@" ;;
   *) echo "SOLVER 는 exp, std, moose 중 하나입니다 (지금: $SOLVER)"; exit 1 ;;
 esac
 MODE=$(cat "$C/LOAD_MODE")                 # tension, compression, shear

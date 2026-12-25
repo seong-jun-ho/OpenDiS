@@ -31,6 +31,12 @@ public:
     const std::size_t k = elem->id() * _nval + i;
     return k < _data.size() ? _data[k] : 0.0;
   }
+  /// the same, or def before the first window was read (12/24/2026: element factors default to 1)
+  Real dataOr(const Elem * elem, unsigned int i, Real def) const
+  {
+    const std::size_t k = elem->id() * _nval + i;
+    return k < _data.size() ? _data[k] : def;
+  }
   /// load value k of the current window
   Real load(unsigned int k) const { return k < _load.size() ? _load[k] : 0.0; }
   unsigned int valuesPerElement() const { return _nval; }

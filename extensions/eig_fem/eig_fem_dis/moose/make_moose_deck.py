@@ -10,10 +10,15 @@ Writes in <out_dir>:
                    [BCs] -> the deck's *Boundary, the elastic constants of *User Material (E, nu = first two),
                    hg_modulus = lambda + 2 mu.  One-point integration + HourglassStiffnessHex8 kept (C3D8R).
     props.txt      the *User Material constants on one line (DDM_PROPS of ddm_std_moose)
+    props_elem.txt (12/24/2026) only when the part has materials with different constants (example 05: matrix and
+                   precipitate): one row per element label, its material's constants (DDM_PROPS_FILE of ddm_std_moose).
+                   Their E and nu must agree (MOOSE gets one elastic material); the rest (PROPS(3), PROPS(4), ...) may
+                   differ.  Materials come from the part's *Solid Section (elset -> material) and *Elset.
 *Boundary handled: XSYMM / YSYMM / ZSYMM / ENCASTRE / PINNED, and "set, d1, d2, value" with or without
 amplitude= (with an amplitude the value must be 1: the face displacement is the UMAT's UAMP amplitude, handed to
 MOOSE by DdmExchangeLoad).  Anything else is refused (ValueError).
-Returned: dict with props (strings), E, nu, dtime (the *Static initial increment), nodes, elements.
+Returned: dict with props (strings), E, nu, dtime (the *Static initial increment), nodes, elements,
+nstatev (largest *Depvar), props_file (path of props_elem.txt or None).
 """
 import os
 import re
@@ -50,6 +55,7 @@ def make_moose_deck(inp, out, tpl=None):
     tpl = tpl or os.path.join(os.path.dirname(os.path.abspath(__file__)), 'deck_template.i')
     B = blocks(open(inp, encoding='utf-8', errors='replace').read().splitlines())
     nodes, elems, nsets, bcs, props, dtime = {}, [], {}, [], None, None
+    elsets, sections, mat_props, mat_nsv, mat = {}, [], {}, {}, None
     in_part = False
     for kw, rows in B:
         k = kw.lower()
@@ -69,6 +75,20 @@ def make_moose_deck(inp, out, tpl=None):
             if len(v) % 9:
                 raise ValueError('element block is not 9 numbers per element')
             elems += [v[i:i + 9] for i in range(0, len(v), 9)]
+        elif k.startswith('*elset') and in_part:
+            v = [int(x) for x in nums(rows)]
+            if 'generate' in k:
+                ids = []
+                for i in range(0, len(v), 3):
+                    ids += list(range(v[i], v[i + 1] + 1, v[i + 2]))
+                v = ids
+            elsets[opt(kw, 'elset')] = v
+        elif k.startswith('*solid section') and in_part:
+            sections.append((opt(kw, 'elset'), opt(kw, 'material')))
+        elif k.startswith('*material'):
+            mat = opt(kw, 'name')
+        elif k.startswith('*depvar'):
+            mat_nsv[mat] = int(float(nums(rows)[0]))
         elif k.startswith('*nset'):
             name = opt(kw, 'nset')
             v = [int(x) for x in nums(rows)]
@@ -84,13 +104,39 @@ def make_moose_deck(inp, out, tpl=None):
                 v = [x.strip() for x in r.split(',') if x.strip()]
                 bcs.append((v, amp))
         elif k.startswith('*user material'):
-            props = nums(rows)
+            mat_props[mat] = nums(rows)
+            if props is None:
+                props = mat_props[mat]
         elif k.startswith('*static'):
             dtime = float(rows[0].split(',')[0])
     if not nodes or not elems or props is None or dtime is None:
         raise ValueError('no nodes, elements, *User Material or *Static in %s (an Abaqus/Standard deck is needed)' % inp)
     E, nu = float(props[0]), float(props[1])
     lam, mu = E * nu / ((1 + nu) * (1 - 2 * nu)), E / (2 * (1 + nu))
+
+    # ---- materials of the elements (12/24)
+    labels = sorted(e[0] for e in elems)
+    if labels != list(range(1, len(elems) + 1)):
+        raise ValueError('element labels are not 1..%d (the UMAT numbers elements by label)' % len(elems))
+    mat_of = {}
+    for es, m in sections:
+        if es not in elsets or m not in mat_props:
+            raise ValueError('*Solid Section elset=%s material=%s: no such elset or user material' % (es, m))
+        for i in elsets[es]:
+            mat_of[i] = m
+    used_mats = sorted(set(mat_of.values())) or sorted(mat_props)
+    for m in used_mats:
+        pm = mat_props[m]
+        if len(pm) != len(props) or abs(float(pm[0]) - E) > 0 or abs(float(pm[1]) - nu) > 0:
+            raise ValueError('material %s: constants %s; MOOSE needs one E, nu (%g, %g) and as many constants for all'
+                             % (m, ' '.join(pm), E, nu))
+    nstatev = max([mat_nsv.get(m, 0) for m in used_mats] + [0]) or None
+    props_file = None
+    if len(set(tuple(mat_props[m]) for m in used_mats)) > 1:
+        missing = [i for i in labels if i not in mat_of]
+        if missing:
+            raise ValueError('%d elements (first %d) have no *Solid Section' % (len(missing), missing[0]))
+        props_file = os.path.join(out, 'props_elem.txt')
 
     # ---- BCs
     used, txt = {}, []
@@ -151,9 +197,18 @@ def make_moose_deck(inp, out, tpl=None):
         raise ValueError('template %s: replacements %s' % (tpl, (n1, n2, n3, n4, n5)))
     open(os.path.join(out, 'moose_deck.i'), 'w', newline='\n', encoding='utf-8').write(t)
     open(os.path.join(out, 'props.txt'), 'w', newline='\n').write(' '.join(props) + '\n')
+    if props_file:
+        with open(props_file, 'w', newline='\n') as f:
+            for i in labels:
+                f.write(' '.join(mat_props[mat_of[i]]) + '\n')
     print('make_moose_deck: %d nodes, %d elements, %d node sets, %d BCs; E %g nu %g (lambda+2mu %g); props %s; increment %g'
           % (len(nodes), len(elems), len(used), len(txt), E, nu, lam + 2 * mu, ' '.join(props), dtime))
-    return dict(props=props, E=E, nu=nu, dtime=dtime, nodes=len(nodes), elements=len(elems))
+    if props_file:
+        print('make_moose_deck: %d materials (%s) -> %s' % (len(used_mats), ', '.join(
+            '%s: %s, %d elements' % (m, ' '.join(mat_props[m]), sum(1 for i in labels if mat_of[i] == m)) for m in used_mats),
+            props_file))
+    return dict(props=props, E=E, nu=nu, dtime=dtime, nodes=len(nodes), elements=len(elems), nstatev=nstatev,
+                props_file=props_file)
 
 
 if __name__ == '__main__':

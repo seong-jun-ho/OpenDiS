@@ -1,5 +1,6 @@
 #include "HourglassStiffnessHex8.h"
 
+#include "DdmExchange.h"
 #include "libmesh/elem.h"
 #include "libmesh/dense_matrix.h"
 
@@ -12,11 +13,17 @@ HourglassStiffnessHex8::validParams()
   params.addClassDescription("Flanagan-Belytschko hourglass stiffness for one-point-integrated HEX8 elements");
   params.addRequiredParam<Real>("coefficient", "Dimensionless hourglass stiffness coefficient");
   params.addRequiredParam<Real>("modulus", "Stiffness scale, lambda + 2 mu of the material");
+  params.addParam<UserObjectName>("exchange", "DdmExchange holding a per-element stiffness factor (optional)");
+  params.addParam<unsigned int>("scale_index", 6, "Position of that factor in the element's row");
   return params;
 }
 
 HourglassStiffnessHex8::HourglassStiffnessHex8(const InputParameters & parameters)
-  : Kernel(parameters), _coefficient(getParam<Real>("coefficient")), _modulus(getParam<Real>("modulus"))
+  : Kernel(parameters),
+    _coefficient(getParam<Real>("coefficient")),
+    _modulus(getParam<Real>("modulus")),
+    _exchange(isParamValid("exchange") ? &getUserObject<DdmExchange>("exchange") : nullptr),
+    _scale_index(getParam<unsigned int>("scale_index"))
 {
 }
 
@@ -71,7 +78,8 @@ HourglassStiffnessHex8::elementVectors()
     for (unsigned a = 0; a < 8; ++a)
       _gamma[al][a] = G[a] - (gx[0] * b[a][0] + gx[1] * b[a][1] + gx[2] * b[a][2]);
   }
-  return _coefficient * _modulus * elem->volume() * bb / 3.0;
+  const Real f = _exchange ? _exchange->dataOr(elem, _scale_index, 1.0) : 1.0;
+  return f * _coefficient * _modulus * elem->volume() * bb / 3.0;
 }
 
 void

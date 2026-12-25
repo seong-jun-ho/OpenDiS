@@ -44,6 +44,27 @@
 !       too (the hourglass forces have zero first moment).  examples_ddm/extract_ss_moose.py turns it into ss.csv.
 !   fe_fatal.log       only on an error, with "***ERROR" so that prod_protocol._abaqus_died sees it
 ! Stop: ABAQUS_stop.flag or FESTOP.flag, looked at before every handshake.
+! (12/24/2026) Three builds of the same source (build_wrapper.sh), one per Standard UMAT:
+!     ddm_std_moose            UMAT_DDM_standard.for
+!     ddm_std_moose_damage     UMAT_DDM_standard_damage.for, compiled with -DDDM_DAMAGE: an element whose SDV34 the
+!                              UMAT set to 0 (alive() of its module) is deleted from the next increment on, as Abaqus
+!                              does at the end of that increment: no more UMAT calls, stress 0, and in MOOSE its
+!                              stiffness (elastic and hourglass) times DEAD_SCALE (the 7th number of its row in
+!                              moose_prestress.csv; 1 for a live element)
+!     ddm_std_moose_dualPhase  UMAT_DDM_standard_dualPhase.for (make_dualphase_umat.py)
+!   DDM_PROPS_FILE  one row per element label (1, 2, ...): its *User Material constants, for a deck with more than one
+!                   material (make_moose_deck.py writes props_elem.txt; their E and nu must agree: one MOOSE material)
+!   Resume (DDM_STD_RESUME=1, run_std.sh RESUME=1): the UMAT restores its state (umat_state_resume.bin) in the first
+!   window of the new job (its n_restore increments) as under Abaqus.  MOOSE is not asked during that window: the first
+!   increment hands the UMAT the saved strain itself (DSTRAN = saved strain, so stress = saved stress exactly); in the
+!   others nothing changes (the UMAT is not called) -- what Abaqus' Newton does there, the state being in equilibrium.
+!   The element strains this program carries are kept bit for bit as well: the UMAT saves STRAN + DSTRAN, which can
+!   differ from them in the last bit, so at every saved window this program writes its own (moose_state.bin, kept in
+!   resume/ by the driver, put back as moose_state_resume.bin by run_std.sh) and takes them back after the restore.
+!   (A fresh MOOSE solve, or that last bit, was enough to move a DD run with nucleation off the uninterrupted one:
+!   example 03, 12/24.)
+!   ddm_std_moose.log and moose_ss.csv are appended to when run_std.sh has put the dead job's back (rows up to the
+!   saved window); the restored window gets no new row.
 MODULE dsm_data
     IMPLICIT NONE
     INTEGER, PARAMETER :: NSTMAX = 64, NPMAX = 32
@@ -53,20 +74,28 @@ MODULE dsm_data
     DOUBLE PRECISION, ALLOCATABLE :: sg_old(:,:), sg_new(:,:), st_old(:,:), st_new(:,:), st_scr(:,:)
     DOUBLE PRECISION, ALLOCATABLE :: eps_prev(:,:), eps_new(:,:), sig_m(:,:), s_init(:,:), dstr(:,:)
     INTEGER, ALLOCATABLE :: row_of(:)
+    DOUBLE PRECISION, ALLOCATABLE :: eprops(:,:)        ! (12/24) constants of each element (DDM_PROPS_FILE, else props)
+    LOGICAL, ALLOCATABLE :: dead(:)                     ! (12/24) deleted by the damage UMAT
+    DOUBLE PRECISION, PARAMETER :: DEAD_SCALE = 1.d-6   ! stiffness factor of a deleted element in MOOSE
     CHARACTER(LEN=2000) :: moose_cmd = ' '
     CHARACTER(LEN=80) :: cmname = 'MATERIAL-1'
 END MODULE dsm_data
 
 PROGRAM ddm_std_moose
     USE IFPORT
-    USE ddm_std, ONLY: ec, vol, num_elements, inc_win, K_std, written, k_exchange
+    USE ddm_std, ONLY: ec, vol, num_elements, inc_win, K_std, written, k_exchange, n_restore, n_rest0, rs_eps, save_window
+#ifdef DDM_DAMAGE
+    USE ddm_std, ONLY: alive
+#endif
     USE dsm_data
     IMPLICIT NONE
     INTEGER :: n, ios, kinc, lfi(3), lfd(5), jsl(1), imax(2), kwin_ss
     DOUBLE PRECISION :: tm(2), t0, t1, amp_old, amp_new, sv(1), sens(1), ad, asd, aii, aid, dmax, tq, tw_m, tw0
     CHARACTER(LEN=80) :: ampname, sname(1)
     CHARACTER(LEN=2000) :: v
-    LOGICAL :: ex1, ex2
+    LOGICAL :: ex1, ex2, resumed, restoring, due, have_exact
+    INTEGER :: kx, nx
+    DOUBLE PRECISION, ALLOCATABLE :: eps_exact(:,:)
     DOUBLE PRECISION, EXTERNAL :: dsm_wall
 
     ampname = 'AMP-1'; sname(1) = ' '; sv = 0; sens = 0; jsl = 0; lfd = 0
@@ -95,24 +124,67 @@ PROGRAM ddm_std_moose
     ALLOCATE(sg_old(ne,6), sg_new(ne,6), st_old(ne,NST), st_new(ne,NST), st_scr(ne,NST), eps_prev(ne,6), eps_new(ne,6))
     ALLOCATE(sig_m(ne,6), s_init(ne,6), dstr(ne,6), row_of(ne))
     sg_old = 0; sg_new = 0; st_old = 0; st_new = 0; st_scr = 0; eps_prev = 0; eps_new = 0; sig_m = 0; s_init = 0; dstr = 0
+    ALLOCATE(eprops(ne,NPMAX), dead(ne))
+    dead = .FALSE.
+    DO n = 1, ne
+        eprops(n,:) = props
+    END DO
+    CALL GET_ENVIRONMENT_VARIABLE('DDM_PROPS_FILE', v, n)
+    IF (n .GT. 0) THEN
+        OPEN(97, FILE=TRIM(v), STATUS='old', IOSTAT=ios)
+        IF (ios .NE. 0) CALL dsm_fatal('cannot open DDM_PROPS_FILE '//TRIM(v))
+        DO n = 1, ne
+            READ(97, *, IOSTAT=ios) eprops(n,1:nprops)
+            IF (ios .NE. 0) CALL dsm_fatal('DDM_PROPS_FILE has fewer rows than elements, or fewer constants than DDM_PROPS')
+        END DO
+        CLOSE(97)
+    END IF
+    CALL GET_ENVIRONMENT_VARIABLE('DDM_STD_RESUME', v, n)
+    resumed = (n .GT. 0 .AND. TRIM(v) .EQ. '1')
     lfi = (/1, 0, 0/)
     CALL UAMP(ampname, tm, 0.d0, 0.d0, 0, sv, 0, sv, lfi, 0, sens, sname, jsl, amp_new, lfd, ad, asd, aii, aid)
     amp_old = amp_new
 
     tq = dsm_wall()
     CALL dsm_moose(0.d0, .TRUE.)                                   ! pairing: no load, no pre-stress
-    OPEN(95, FILE='ddm_std_moose.log', STATUS='replace')
+    INQUIRE(FILE='ddm_std_moose.log', EXIST=ex1)
+    IF (resumed .AND. ex1) THEN
+        OPEN(95, FILE='ddm_std_moose.log', POSITION='append')
+        WRITE(95,'(a,i0,a)') '# resumed after window ', k_exchange, ' (a new job: increments counted from 1 again)'
+    ELSE
+        OPEN(95, FILE='ddm_std_moose.log', STATUS='replace')
+    END IF
     WRITE(95,'(a,i8,a,i4,a,es10.3,a,i3,a,f7.2,a)') '# ddm_std_moose: ', ne, ' elements, ', NST, ' state variables, increment ', &
         dtinc, ', ', nprops, ' material constants;  pairing ', dsm_wall() - tq, ' s'
     WRITE(95,'(a)') '# columns: increment  window  inc_in_window  t_end  amplitude  volume-average S22 (UMAT)  ' // &
-        'max|UMAT-MOOSE|  element  component  wall_moose_s  wall_increment_s'
+        'max|UMAT-MOOSE|  element  component  wall_moose_s  wall_increment_s  deleted_elements'
     CLOSE(95)
-    OPEN(94, FILE='moose_ss.csv', STATUS='replace')
-    WRITE(94,'(a)') 'window,time,amplitude,S11,S22,S33,S12,S13,S23,volume'
-    WRITE(94,'(a,es16.9)') '0,0,0,0,0,0,0,0,0,', SUM(vol)
-    CLOSE(94)
+    INQUIRE(FILE='moose_ss.csv', EXIST=ex1)
+    IF (.NOT. (resumed .AND. ex1)) THEN
+        OPEN(94, FILE='moose_ss.csv', STATUS='replace')
+        WRITE(94,'(a)') 'window,time,amplitude,S11,S22,S33,S12,S13,S23,volume'
+        WRITE(94,'(a,es16.9)') '0,0,0,0,0,0,0,0,0,', SUM(vol)
+        CLOSE(94)
+    END IF
 
     t0 = 0.d0; kinc = 0; kwin_ss = 0
+    IF (resumed) THEN
+        kwin_ss = k_exchange                                       ! the saved window has its row already
+        t0 = DBLE(k_exchange*K_std - n_rest0)*dtinc                ! the time column goes on (no physics in it)
+    END IF
+    ! (12/24) this program's own element strains of the saved window, bit for bit (see the header)
+    have_exact = .FALSE.
+    ALLOCATE(eps_exact(ne,6)); eps_exact = 0.d0
+    IF (resumed) THEN
+        OPEN(97, FILE='moose_state_resume.bin', FORM='unformatted', ACCESS='stream', STATUS='old', IOSTAT=ios)
+        IF (ios .EQ. 0) THEN
+            READ(97, IOSTAT=ios) kx, nx
+            IF (ios .EQ. 0 .AND. kx .EQ. k_exchange .AND. nx .EQ. ne) READ(97, IOSTAT=ios) eps_exact
+            have_exact = (ios .EQ. 0 .AND. kx .EQ. k_exchange .AND. nx .EQ. ne)
+            CLOSE(97)
+        END IF
+        WRITE(*,*) 'ddm_std_moose: resumed after window ', k_exchange, '; own strains of that window: ', have_exact
+    END IF
     DO
         ! a handshake is due at the start of this increment: end here if the driver has finished
         IF (k_exchange .GT. 0 .AND. inc_win .GE. K_std) THEN
@@ -132,22 +204,48 @@ PROGRAM ddm_std_moose
         tm = (/t1, t1/)
         lfi = (/0, 0, 0/)
         CALL UAMP(ampname, tm, amp_old, dtinc, 0, sv, 0, sv, lfi, 0, sens, sname, jsl, amp_new, lfd, ad, asd, aii, aid)
-        ! scratch: stress at zero total strain
-        dstr = -eps_prev
-        CALL dsm_umat_all(dstr, s_init, st_scr, t0, kinc)
-        tq = dsm_wall()
-        CALL dsm_moose(amp_new, .FALSE.)
-        tw_m = dsm_wall() - tq
+#ifdef DDM_DAMAGE
+        dead = (alive .EQ. 0)                                      ! deleted at the end of an earlier increment (or saved so)
+#endif
+        restoring = (n_restore .GT. 0)
+        IF (restoring) THEN
+            ! (12/24) a resumed job restoring the saved state: no MOOSE solve (see the header)
+            IF (n_restore .EQ. n_rest0) THEN
+                DO n = 1, ne
+                    eps_new(n,:) = rs_eps(1:6,n)
+                END DO
+            END IF
+            tw_m = 0.d0
+        ELSE
+            ! scratch: stress at zero total strain
+            dstr = -eps_prev
+            CALL dsm_umat_all(dstr, s_init, st_scr, t0, kinc)
+            tq = dsm_wall()
+            CALL dsm_moose(amp_new, .FALSE.)
+            tw_m = dsm_wall() - tq
+        END IF
         ! kept
-        dstr = eps_new - eps_prev
-        CALL dsm_umat_all(dstr, sg_new, st_new, t0, kinc)
+        IF (restoring .AND. n_restore .LT. n_rest0) THEN
+            sg_new = sg_old; st_new = st_old; eps_new = eps_prev       ! (12/24) restore window: nothing changes
+        ELSE
+            dstr = eps_new - eps_prev
+            CALL dsm_umat_all(dstr, sg_new, st_new, t0, kinc)
+        END IF
+        IF (restoring) THEN
+            sig_m = sg_new
+            IF (n_restore .EQ. n_rest0 .AND. have_exact) eps_new = eps_exact
+        END IF
         dmax = MAXVAL(ABS(sg_new - sig_m)); imax = MAXLOC(ABS(sg_new - sig_m))
         eps_prev = eps_new; sg_old = sg_new; st_old = st_new; amp_old = amp_new
         tm = (/t1, t1/)
+        due = (k_exchange .GT. 0 .AND. (.NOT. written) .AND. inc_win .GE. K_std .AND. n_restore .EQ. 0)
         CALL UEXTERNALDB(2, 0, tm, dtinc, 1, kinc)                 ! window end: the files the DD side reads
+        IF (due .AND. written) THEN
+            IF (save_window()) CALL dsm_save_own(eps_prev)         ! (12/24) next to the UMAT's umat_state.bin
+        END IF
         OPEN(95, FILE='ddm_std_moose.log', POSITION='append')
-        WRITE(95,'(i8,i7,i4,es16.8,es16.8,es16.8,es11.3,i8,i3,2f9.3)') kinc, k_exchange, inc_win, t1, amp_new, &
-            SUM(vol*sg_new(:,2))/SUM(vol), dmax, imax(1), imax(2), tw_m, dsm_wall() - tw0
+        WRITE(95,'(i8,i7,i4,es16.8,es16.8,es16.8,es11.3,i8,i3,2f9.3,i8)') kinc, k_exchange, inc_win, t1, amp_new, &
+            SUM(vol*sg_new(:,2))/SUM(vol), dmax, imax(1), imax(2), tw_m, dsm_wall() - tw0, COUNT(dead)
         CLOSE(95)
         IF (written .AND. inc_win .GE. K_std .AND. k_exchange .GT. kwin_ss) THEN
             kwin_ss = k_exchange
@@ -185,12 +283,16 @@ SUBROUTINE dsm_umat_all(de, sn, stn, tstart, kinc)
     drot = 0.d0; drot(1,1) = 1.d0; drot(2,2) = 1.d0; drot(3,3) = 1.d0
     dfgrd0 = drot; dfgrd1 = drot
     DO i = 1, ne
+        IF (dead(i)) THEN                                          ! (12/24) a deleted element is not called any more
+            sn(i,:) = 0.d0; stn(i,:) = st_old(i,:)
+            CYCLE
+        END IF
         stress = sg_old(i,:); statev = 0.d0; statev(1:NST) = st_old(i,:)
         stran = eps_prev(i,:); dstran = de(i,:)
         sse = 0; spd = 0; scd = 0; rpl = 0; ddsddt = 0; drplde = 0; drpldt = 0; temp = 0; dtemp = 0
         predef = 0; dpred = 0; pnewdt = 1.d0; celent = 1.d0; coords = ec(i,:)
         CALL UMAT(stress, statev, ddsdde, sse, spd, scd, rpl, ddsddt, drplde, drpldt, stran, dstran, tm, dtinc, temp, &
-            dtemp, predef, dpred, cmname, 3, 3, 6, NST, props, nprops, coords, drot, pnewdt, celent, dfgrd0, dfgrd1, &
+            dtemp, predef, dpred, cmname, 3, 3, 6, NST, eprops(i,:), nprops, coords, drot, pnewdt, celent, dfgrd0, dfgrd1, &
             i, 1, 1, 1, jstep, kinc)
         sn(i,:) = stress; stn(i,:) = statev(1:NST)
     END DO
@@ -230,16 +332,17 @@ SUBROUTINE dsm_moose(load, pairing)
         lstarted = .TRUE.; mstep = 0
     END IF
 
-    ! ---- hand over the pre-stress and the load
-    ALLOCATE(pre(ne,6)); pre = 0.d0
+    ! ---- hand over the pre-stress, the stiffness factor (12/24: 1, or DEAD_SCALE for a deleted element) and the load
+    ALLOCATE(pre(ne,7)); pre = 0.d0; pre(:,7) = 1.d0
     IF (.NOT. pairing) THEN
         DO i = 1, ne
-            pre(row_of(i),:) = (/s_init(i,1), s_init(i,2), s_init(i,3), s_init(i,4), s_init(i,6), s_init(i,5)/)
+            pre(row_of(i),1:6) = (/s_init(i,1), s_init(i,2), s_init(i,3), s_init(i,4), s_init(i,6), s_init(i,5)/)
+            IF (dead(i)) pre(row_of(i),7) = DEAD_SCALE
         END DO
     END IF
     OPEN(97, FILE='moose_prestress.csv', STATUS='replace')
     DO i = 1, ne
-        WRITE(97,'(6es25.16e3)') pre(i,:)
+        WRITE(97,'(7es25.16e3)') pre(i,:)
     END DO
     CLOSE(97)
     DEALLOCATE(pre)
@@ -342,6 +445,21 @@ SUBROUTINE dsm_moose(load, pairing)
     DEALLOCATE(rows)
 END SUBROUTINE dsm_moose
 
+! (12/24) this program's element strains of a saved window, bit for bit (see the header): moose_state.bin
+SUBROUTINE dsm_save_own(eps)
+    USE IFPORT
+    USE ddm_std, ONLY: k_exchange
+    USE dsm_data, ONLY: ne
+    IMPLICIT NONE
+    DOUBLE PRECISION, INTENT(IN) :: eps(ne,6)
+    INTEGER :: ios
+    OPEN(97, FILE='moose_state.tmp', FORM='unformatted', ACCESS='stream', STATUS='replace')
+    WRITE(97) k_exchange, ne
+    WRITE(97) eps
+    CLOSE(97)
+    ios = RENAME('moose_state.tmp', 'moose_state.bin')
+END SUBROUTINE dsm_save_own
+
 ! Tell the MOOSE process to end.
 SUBROUTINE dsm_moose_stop
     USE IFPORT
@@ -368,7 +486,7 @@ SUBROUTINE dsm_fatal(msg)
 END SUBROUTINE dsm_fatal
 
 !-----------------------------------------------------------------------------------------------------------------
-! Stand-ins for the two Abaqus utilities the UMAT file calls.
+! Stand-ins for the Abaqus utilities the UMAT files call.
 SUBROUTINE GETOUTDIR(outdir, lenout)
     USE IFPORT
     IMPLICIT NONE
@@ -382,3 +500,44 @@ SUBROUTINE XIT
     IMPLICIT NONE
     CALL dsm_fatal('the UMAT called XIT (reason in DDM_FATAL.txt)')
 END SUBROUTINE XIT
+
+! (12/24/2026) Abaqus' SPRINC (called by UMAT_DDM_standard_damage.for): the principal values of a stress (LSTR = 1) or
+! strain (LSTR = 2: engineering shear, halved here) in Abaqus order 11 22 33 12 13 23, by Jacobi rotations; unsorted,
+! as Abaqus gives them (the UMAT sorts).  NDI = 3, NSHR = 3 only (solids).
+SUBROUTINE SPRINC(S, PS, LSTR, NDI, NSHR)
+    IMPLICIT NONE
+    INTEGER, INTENT(IN) :: LSTR, NDI, NSHR
+    DOUBLE PRECISION, INTENT(IN) :: S(NDI+NSHR)
+    DOUBLE PRECISION, INTENT(OUT) :: PS(3)
+    DOUBLE PRECISION :: a(3,3), f, th, t, c, sn, g, h, off, aa
+    INTEGER :: it, p, q, r
+    IF (NDI .NE. 3 .OR. NSHR .NE. 3) CALL dsm_fatal('SPRINC: only NDI = 3, NSHR = 3')
+    f = 1.d0
+    IF (LSTR .EQ. 2) f = 0.5d0
+    a = 0.d0
+    a(1,1) = S(1); a(2,2) = S(2); a(3,3) = S(3)
+    a(1,2) = f*S(4); a(1,3) = f*S(5); a(2,3) = f*S(6)
+    a(2,1) = a(1,2); a(3,1) = a(1,3); a(3,2) = a(2,3)
+    aa = MAXVAL(ABS(a))
+    DO it = 1, 50
+        off = ABS(a(1,2)) + ABS(a(1,3)) + ABS(a(2,3))
+        IF (off .LE. 1.d-15*aa .OR. off .EQ. 0.d0) EXIT
+        DO p = 1, 2
+            DO q = p+1, 3
+                IF (a(p,q) .EQ. 0.d0) CYCLE
+                th = 0.5d0*(a(q,q) - a(p,p))/a(p,q)
+                t = SIGN(1.d0, th)/(ABS(th) + SQRT(th*th + 1.d0))
+                c = 1.d0/SQRT(t*t + 1.d0); sn = t*c
+                DO r = 1, 3                                        ! a <- a J  (columns p, q)
+                    g = a(r,p); h = a(r,q)
+                    a(r,p) = c*g - sn*h; a(r,q) = sn*g + c*h
+                END DO
+                DO r = 1, 3                                        ! a <- J^T a  (rows p, q)
+                    g = a(p,r); h = a(q,r)
+                    a(p,r) = c*g - sn*h; a(q,r) = sn*g + c*h
+                END DO
+            END DO
+        END DO
+    END DO
+    PS = (/a(1,1), a(2,2), a(3,3)/)
+END SUBROUTINE SPRINC
