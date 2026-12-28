@@ -28,9 +28,10 @@ plane.  Here the whole mesh is at hand, so rule 4 can follow the arm to where it
 
 Both return {row id: (flag, xyz)} in the form ProdProtocol.read_rn_check returns.  Inputs are the very files the
 kernel read in that exchange (rn_matrix.txt, Data_segs.txt) and the mesh files it reads (OriginalCoordNodes.txt,
-surface_elements.txt).  Not yet: damage (a deleted element is not searched by the kernel; the Python side does not
-know which are deleted) and the dualPhase kernel's flag 7 inside a second phase -- the driver keeps the kernel's
-rows for those two kernels.
+surface_elements.txt).  Damage (12/23): set_deleted() takes the elements the damage UMAT deleted
+(Deleted_elements0001.txt); they are not searched (as the kernel's find_element), not inside, and the free surface
+is that of the elements left.  Not yet: the dualPhase kernel's flag 7 inside a second phase -- the driver keeps the
+kernel's rows for it.
 """
 import os
 
@@ -73,7 +74,7 @@ def read_final_segs(path):
 
 
 class RnCheck:
-    def __init__(self, folder=None, tol_rn=1.15, min_arm=80.0, X=None, surf=None, min_arm_new=None):
+    def __init__(self, folder=None, tol_rn=1.15, min_arm=80.0, X=None, surf=None, min_arm_new=None, glide=False):
         """folder holding OriginalCoordNodes.txt and surface_elements.txt, or the arrays X (n, 8, 3) and surf (n,)"""
         self.folder = folder
         if X is None:
@@ -89,8 +90,13 @@ class RnCheck:
         self.tol_rn, self.min_arm = float(tol_rn), float(min_arm)
         # (12/22) the kernel's 80 b stays for legacy(); the new rule may use another (DDM_RN_MINARM)
         self.min_arm_new = self.min_arm if min_arm_new is None else float(min_arm_new)
+        # (12/22) surface glide: surface nodes move along the surface between exchanges, so rules 3 and 5 put them on
+        # the nearest surface point instead of back at the start of the step (which would undo the glide)
+        self.glide = bool(glide)
+        self.surface = None
         self.pulled_info = {}                       # rows(): id -> (neighbour id, new arm length)
         self.mesh = InsideMesh(self.X)            # true (trilinear) inside test, for the exit point
+        self.dead = np.zeros(len(self.X), bool)    # (12/23) elements deleted by damage
         ext = (self.hi - self.lo)
         self.h = min(0.05*float(np.median(ext[ext > 0])), 0.5) if np.any(ext > 0) else 0.5   # march step: 1/20 element, at most 0.5 b
         from scipy.spatial import cKDTree
@@ -108,6 +114,7 @@ class RnCheck:
             if not len(c):
                 continue
             c = c[~(np.any(self.hi[c] < p, axis=1) | np.any(self.lo[c] > p, axis=1))]
+            c = c[~self.dead[c]]                                     # the kernel: IF (alive(k) == 0) CYCLE
             if not len(c):
                 continue
             eta = np.einsum('kij,kj->ki', self.inv[c], p - self.C[c])
@@ -191,6 +198,12 @@ class RnCheck:
                 s, end = first[i]
                 old = (o1 if end == 0 else o2)[s].copy()
             if el[k] > 0:
+                if new_rule4 and self.glide and fl == 6:
+                    q = self._snap(R[k])
+                    if q is not None:
+                        out.setdefault(i, (6, q))
+                        why.setdefault(i, 'found_snap')
+                        continue
                 out.setdefault(i, (fl, old))
                 why.setdefault(i, 'found_old' if fl == 6 else 'found')
                 continue
@@ -218,12 +231,37 @@ class RnCheck:
                 tag = 'pulled'
             else:
                 proj, tag = old, 'multi_old'
+                if new_rule4 and self.glide:
+                    q = self._snap(R[k])
+                    if q is not None:
+                        proj, tag = q, 'multi_snap'
             if np.any(np.abs(proj) > 0.0):
                 out.setdefault(i, (6, proj))
                 why.setdefault(i, tag)
             else:
                 why.setdefault(i, 'stays')
         return out, why
+
+    def set_deleted(self, ids):
+        """(12/23/2026) elements deleted by damage, 1-based numbers (Deleted_elements0001.txt of the damage UMAT):
+        not searched, not inside, and the surface is that of the elements left.  True when the set changed."""
+        dead = np.zeros(len(self.X), bool)
+        ids = np.asarray(ids, int).ravel()
+        dead[ids[(ids >= 1) & (ids <= len(dead))] - 1] = True
+        if np.array_equal(dead, self.dead) or dead.all():
+            return False
+        self.dead = dead
+        self.mesh = InsideMesh(self.X[~dead])
+        self.surface = None
+        return True
+
+    def _snap(self, p):
+        """nearest surface point for a surface node (glide), or None if it is more than half an element away"""
+        if self.surface is None:
+            from .surface_mesh import SurfaceMesh
+            self.surface = SurfaceMesh(self.X[~self.dead])
+        q = self.surface.project(np.asarray(p, float))
+        return q if np.linalg.norm(q - p) <= 0.5*self.surface.size else None
 
     def legacy(self, rn_path=None, segs_path=None):
         return self._rules(rn_path or os.path.join(self.folder, 'rn_matrix.txt'),

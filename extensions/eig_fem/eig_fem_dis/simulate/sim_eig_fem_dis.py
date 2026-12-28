@@ -316,21 +316,35 @@ class SimulationDriver(SimulateNetwork):
         C3D8 shapes) instead of on a face plane of the neighbour's element, and with no 80 b minimum -- an arm left
         shorter than minseg is merged by remesh at the next step.
 
-        The damage and dualPhase kernels keep their own rows for now: the Python side does not know which elements
-        are deleted, nor which are the second phase (flag 7).
+        The dualPhase kernel keeps its own rows for now: the Python side does not know which elements are the second
+        phase (flag 7).  The damage kernels write the elements they deleted (Deleted_elements0001.txt); those are
+        left out of the element search, the inside test and the surface (RnCheck.set_deleted).  (12/23/2026)
+
+        Surface nodes glide on the surface (mobility_with_surface), so a surface node found inside the mesh, or one
+        with several arms, is put on the nearest surface point instead of back where the step began.  (12/23/2026)
 
         Checked in a copy (~/rncheck_1222): the kernel's rules reproduced row for row in 1277 exchanges of three
         runs (03 Standard / Explicit, 01 Standard), stress-strain byte-identical with the runs before; with this rule
         the nodes left outside the mesh, summed over a run, went 314 -> 5, 110 -> 2, 1818 -> 4.  (12/22/2026, junho)
         """
         name = os.path.basename(str(state.get('umatname', '')))
-        if 'damage' in name or 'dualPhase' in name:
+        dfile = pp._p('Deleted_elements0001.txt')
+        # (12/23) the damage kernels write their deleted elements; the dualPhase kernel (flag 7) keeps its own rows
+        if 'dualPhase' in name:
             if not getattr(self, '_rn_kernel_said', False):
                 print('[RN] %s: rn_check rows from the kernel (deleted / second-phase elements are not known here)' % name)
                 self._rn_kernel_said = True
             return kernel_rows
         if getattr(self, '_rnpy', None) is None:
-            self._rnpy = _rnpy.RnCheck(pp._p(''), min_arm_new=0.0)
+            self._rnpy = _rnpy.RnCheck(pp._p(''), min_arm_new=0.0, glide=True)
+        if os.path.exists(dfile):
+            # one element number per line: the UMAT writes them all, the VUMAT block by block (appended) -> emptied here
+            with open(dfile) as f:
+                dead = np.unique(np.array([int(x) for x in f.read().split()], dtype=int))
+            open(dfile, 'w').close()
+            if self._rnpy.set_deleted(dead):
+                print('[RN] %d deleted element(s): left out of rn_check and of the surface' % len(dead))
+            state['ddm_deleted'] = tuple(int(x) for x in np.sort(dead))
         rows, why = self._rnpy.rows(pp._p('rn_matrix.txt'), pp._p('Data_segs.txt'))
         cnt = {}
         for w in why.values():

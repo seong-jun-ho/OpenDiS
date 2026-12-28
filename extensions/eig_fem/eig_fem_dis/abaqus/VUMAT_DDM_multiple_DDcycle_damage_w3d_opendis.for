@@ -1716,6 +1716,13 @@ SUBROUTINE vucharlength(&
 		END IF
 ! Perform surface node projection on rn flagged 6 and print out the new coordinates of the surface node
 ! If a node is found in side FEM domain, the coordinates is print out as three 0's
+! (12/23/2026, junho) the deleted elements of this block (SDV34 = 0, the ones the searches above skip), for rn_check
+! on the DD side (rn_check_py.py): one element number per line, appended block by block; the DD side empties the file
+		OPEN(16,file=TRIM(foldername)//"/Deleted_elements"//TRIM(filename_output)//".txt",POSITION='append')
+		DO iBlock=1,nblock
+			IF (STATEOLD(iBlock,34).EQ.0) WRITE(16,"(I10)") jElem(iBlock)
+		END DO
+		CLOSE(16)
 		filename_rn_check=TRIM(foldername)//"/"//TRIM(file_rn_head)//TRIM(filename_output)//".txt"
 		OPEN(16,file=TRIM(filename_rn_check),POSITION='append')		
 		DO i_rn=1, num_rn

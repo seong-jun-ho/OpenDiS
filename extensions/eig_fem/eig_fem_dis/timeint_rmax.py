@@ -72,7 +72,8 @@ class TimeIntegration_rmax:
         # (12/14/2026, junho) ParaDiS leaves surface nodes (constraint & 6) out of vmax and of the cut decision;
         # they never move there.  With the mobility's surface_mode='glide' they do move, and then a surface node
         # faster than every bulk node could travel more than rmax in one step.  include_surface=True counts the
-        # gliding surface nodes (constraint 6, not the pinned 7) like any other node.
+        # gliding surface nodes (constraint 6, not the pinned 7) like any other node.  (12/23/2026) It is also on
+        # wherever the surface nodes glide (surface_mesh.surface_glides).
         self.include_surface = bool(include_surface)
 
     def Update(self, DM: DisNetManager, state: dict) -> dict:
@@ -90,6 +91,8 @@ class TimeIntegration_rmax:
             self.dt = self.maxdt
             self._oldvel = {}
 
+        from .surface_mesh import surface_glides
+        inc_surf = self.include_surface or surface_glides(state)
         old_dt = self.dt
         new_dt = old_dt * 1.25
         vmax2 = 0.0
@@ -99,7 +102,7 @@ class TimeIntegration_rmax:
             # ParaDiS excludes them from the cut decision (the _FEM_DD block
             # in ForwardEulerIntegrator.cc)
             c = int(G.nodes(tag).constraint)
-            if c & SURFACE_BITS and not (self.include_surface and c == 6):
+            if c & SURFACE_BITS and not (inc_surf and c == 6):
                 continue
 
             v = np.asarray(v, dtype=float)

@@ -16,8 +16,16 @@ def _removable(G: DisNet, tag) -> bool:
     Mirrors exadis SerialDisNet::constrained_node: a node is left alone unless
     it has exactly two arms and is not pinned.
     """
-    return (G.out_degree(tag) == 2
-            and G.nodes(tag).constraint != DisNode.Constraints.PINNED_NODE)
+    if not (G.out_degree(tag) == 2
+            and G.nodes(tag).constraint != DisNode.Constraints.PINNED_NODE):
+        return False
+    # (12/23/2026, junho) a two-arm node whose Burgers vectors do not cancel is not a discretisation node but the
+    # place where two different dislocations end (a surface node whose third arm the DDM cleanup dropped, e.g. in an
+    # element deleted by damage); merging it into a neighbour moves the imbalance onto a free node (is_sane fails)
+    b = np.zeros(3)
+    for e in G.tags_to_nodes[tag].edges():
+        b += e.attr.burg_vec_from(tag)
+    return bool(np.max(np.abs(b)) <= 1e-8)
 
 
 def _movable(G: DisNet, tag, merged_already) -> bool:

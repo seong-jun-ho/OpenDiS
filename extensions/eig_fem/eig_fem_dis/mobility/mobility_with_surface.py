@@ -28,7 +28,7 @@ class MobilityLaw(MobilityLaw_Base):
     """
     def __init__(self, state: dict={}, mobility_bulk=None,
                  surface_mobility: bool=True, mob_scale=None,
-                 stress_barrier: float=0.0, surface_mode: str='fixed',
+                 stress_barrier: float=0.0, surface_mode: str='glide',
                  surface_normal_fn=None) -> None:
         self.mobility_bulk = mobility_bulk
         # (11/18/2026, junho) Hold surface nodes still, as ParaDiS does.
@@ -40,9 +40,12 @@ class MobilityLaw(MobilityLaw_Base):
         #     d = n x m / |n x m|,   v <- (v . d) d
         # n = outward surface normal at the node, m = the glide-plane normal of its arm(s).  If the node's arms
         # lie on more than one plane it stays fixed; if the glide plane is the tangent plane itself (n x m = 0)
-        # the normal component is removed.  Pinned nodes (7) stay fixed.  'fixed' (default) is the ParaDiS
-        # behaviour.  surface_normal_fn(R) -> n gives the normal (e.g. a cylinder); without it the node keeps
-        # the ParaDiS behaviour, since a general normal from the FE surface is not wired in yet.
+        # the normal component is removed.  Pinned nodes (7) stay fixed.  'fixed' is the ParaDiS behaviour.
+        # surface_normal_fn(R) -> n gives the normal (e.g. a cylinder); without it the normal comes from the FE
+        # mesh (surface_mesh.SurfaceMesh, None on an edge or a corner, where the node is held).
+        # (12/23/2026, junho) 'glide' is the default.  It applies where rn_check is worked out on the DD side
+        # (surface_mesh.surface_glides: not with the dualPhase kernel, whose own rows would undo it); elsewhere the
+        # surface nodes are held as in ParaDiS.
         if surface_mode not in ('fixed', 'glide'):
             raise ValueError("surface_mode must be 'fixed' or 'glide'")
         self.surface_mode = surface_mode
@@ -133,12 +136,17 @@ class MobilityLaw(MobilityLaw_Base):
             state["vel_dict"] = vel_dict
             return DisNet.convert_nodevel_dict_to_array(state)
 
+        from eig_fem_dis.surface_mesh import surface_glides
+        glide = self.surface_mode == 'glide' and surface_glides(state)
+        if glide and (self.surface_normal_fn is None
+                      or state.get('ddm_deleted') != getattr(self, '_sm_dead', None)):
+            self._mesh_normal(state)                      # (12/23) again when damage deleted elements
         G = DM.get_disnet(DisNet)
         held = glided = 0
         for tag in vel_dict:
             c = int(G.nodes(tag).constraint)
             if c & SURFACE_BITS:
-                if self.surface_mode == 'glide' and c == 6:
+                if glide and c == 6:
                     v = self._surface_glide(G, tag, vel_dict[tag])
                     if v is not None:
                         vel_dict[tag] = v
@@ -150,15 +158,36 @@ class MobilityLaw(MobilityLaw_Base):
         state["vel_dict"] = vel_dict
         state = DisNet.convert_nodevel_dict_to_array(state)
         print("Mobility: %d surface/pinned node(s) held still%s"
-              % (held, (", %d surface node(s) gliding on the surface" % glided) if self.surface_mode == 'glide' else ""))
+              % (held, (", %d surface node(s) gliding on the surface" % glided) if glide else ""))
         return state
+
+    def _mesh_normal(self, state):
+        """(12/22/2026, junho) the outward normal from the FE mesh itself (surface_mesh.SurfaceMesh): the boundary faces
+        of OriginalCoordNodes.txt; None on an edge or a corner, where the node is held"""
+        pp = state.get('_prod_protocol')
+        if pp is None:
+            return
+        from eig_fem_dis.surface_mesh import SurfaceMesh
+        d = np.loadtxt(pp._p('OriginalCoordNodes.txt'), ndmin=2)
+        X = d[:, 1:25].reshape(len(d), 8, 3)
+        self._sm_dead = state.get('ddm_deleted')
+        if self._sm_dead:
+            keep = np.ones(len(X), bool)
+            keep[np.asarray(self._sm_dead, int) - 1] = False
+            X = X[keep]
+        self._sm = SurfaceMesh(X)
+        self.surface_normal_fn = self._sm.normal
+        print('Mobility: surface glide with the mesh normals (%d boundary faces)' % len(self._sm.Q))
 
     def _surface_glide(self, G, tag, v):
         """Velocity of a surface node sliding on the surface within its glide plane, or None to hold it."""
         if self.surface_normal_fn is None:
             return None
         R = np.asarray(G.nodes(tag).R, dtype=float)
-        n = np.asarray(self.surface_normal_fn(R), dtype=float)
+        n = self.surface_normal_fn(R)
+        if n is None:
+            return None                                  # edge or corner of the surface: hold it
+        n = np.asarray(n, dtype=float)
         nn = np.linalg.norm(n)
         if nn == 0.0:
             return None

@@ -474,6 +474,14 @@ CONTAINS
 			END IF
 		END DO
 		CLOSE(16)
+		! (12/23/2026, junho) the deleted elements (SDV34 = 0), the ones find_element skips, for rn_check on the DD
+		! side (rn_check_py.py): one element number per line (as the Explicit damage VUMATs).  Replaced at every
+		! exchange.
+		OPEN(16, file=TRIM(fpath('Deleted_elements0001.txt')), status='replace')
+		DO k = 1, num_elements
+			IF (alive(k) == 0) WRITE(16, "(I10)") k
+		END DO
+		CLOSE(16)
 		! SDV31, the VUMAT's "Update the density of each element": each half of a final segment (centre -> node)
 		! goes to the element of the centre, or is split at that element's face when the node lies in another
 		! element.  Kept as in the VUMAT: the half length is |dx|+|dy|+|dz| (not the Euclidean length), and the
