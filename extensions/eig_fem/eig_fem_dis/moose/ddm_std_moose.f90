@@ -52,6 +52,12 @@
 !                              stiffness (elastic and hourglass) times DEAD_SCALE (the 7th number of its row in
 !                              moose_prestress.csv; 1 for a live element)
 !     ddm_std_moose_dualPhase  UMAT_DDM_standard_dualPhase.for (make_dualphase_umat.py)
+! (12/26/2026) -DDDM_PARADIS: the same program around the ParaDiS DDM's Standard UMATs (UMAT_DDM_multiple_DDcycle_std.for,
+!   _damage_std.for, ParaDiS static option; their module is also ddm_std).  Two differences only: they restore a resumed
+!   job in 2 increments (no n_rest0), and the damage one marks deleted elements in dead() by the row noel_row() it found
+!   for the element (no alive()).  Their handshake is at LOP=2 (the window end), which waits for the next DD cycle:
+!   the window's moose_state.bin and moose_ss.csv row are written before that call (12/28), after it for OpenDiS.
+!   Built in ~/platform_1225 (build_paradis_moose.sh), not by build_wrapper.sh.
 !   DDM_PROPS_FILE  one row per element label (1, 2, ...): its *User Material constants, for a deck with more than one
 !                   material (make_moose_deck.py writes props_elem.txt; their E and nu must agree: one MOOSE material)
 !   Resume (DDM_STD_RESUME=1, run_std.sh RESUME=1): the UMAT restores its state (umat_state_resume.bin) in the first
@@ -83,18 +89,28 @@ END MODULE dsm_data
 
 PROGRAM ddm_std_moose
     USE IFPORT
+#ifdef DDM_PARADIS
+    USE ddm_std, ONLY: ec, vol, num_elements, inc_win, K_std, written, k_exchange, n_restore, rs_eps, save_window
+#ifdef DDM_DAMAGE
+    USE ddm_std, ONLY: dead_u => dead, noel_row
+#endif
+#else
     USE ddm_std, ONLY: ec, vol, num_elements, inc_win, K_std, written, k_exchange, n_restore, n_rest0, rs_eps, save_window
 #ifdef DDM_DAMAGE
     USE ddm_std, ONLY: alive
 #endif
+#endif
     USE dsm_data
     IMPLICIT NONE
+#ifdef DDM_PARADIS
+    INTEGER, PARAMETER :: n_rest0 = 2                              ! the ParaDiS UMATs restore in two increments
+#endif
     INTEGER :: n, ios, kinc, lfi(3), lfd(5), jsl(1), imax(2), kwin_ss
     DOUBLE PRECISION :: tm(2), t0, t1, amp_old, amp_new, sv(1), sens(1), ad, asd, aii, aid, dmax, tq, tw_m, tw0
     CHARACTER(LEN=80) :: ampname, sname(1)
     CHARACTER(LEN=2000) :: v
-    LOGICAL :: ex1, ex2, resumed, restoring, due, have_exact
-    INTEGER :: kx, nx
+    LOGICAL :: ex1, ex2, resumed, restoring, due, have_exact, sw, wrote
+    INTEGER :: kx, nx, kw
     DOUBLE PRECISION, ALLOCATABLE :: eps_exact(:,:)
     DOUBLE PRECISION, EXTERNAL :: dsm_wall
 
@@ -205,7 +221,15 @@ PROGRAM ddm_std_moose
         lfi = (/0, 0, 0/)
         CALL UAMP(ampname, tm, amp_old, dtinc, 0, sv, 0, sv, lfi, 0, sens, sname, jsl, amp_new, lfd, ad, asd, aii, aid)
 #ifdef DDM_DAMAGE
+#ifdef DDM_PARADIS
+        IF (ALLOCATED(noel_row)) THEN                              ! the UMAT's rows (found by centre at its first call)
+            DO n = 1, ne
+                IF (noel_row(n) .GT. 0) dead(n) = (dead_u(noel_row(n)) .EQ. 1)
+            END DO
+        END IF
+#else
         dead = (alive .EQ. 0)                                      ! deleted at the end of an earlier increment (or saved so)
+#endif
 #endif
         restoring = (n_restore .GT. 0)
         IF (restoring) THEN
@@ -239,18 +263,39 @@ PROGRAM ddm_std_moose
         eps_prev = eps_new; sg_old = sg_new; st_old = st_new; amp_old = amp_new
         tm = (/t1, t1/)
         due = (k_exchange .GT. 0 .AND. (.NOT. written) .AND. inc_win .GE. K_std .AND. n_restore .EQ. 0)
-        CALL UEXTERNALDB(2, 0, tm, dtinc, 1, kinc)                 ! window end: the files the DD side reads
-        IF (due .AND. written) THEN
-            IF (save_window()) CALL dsm_save_own(eps_prev)         ! (12/24) next to the UMAT's umat_state.bin
+        ! (12/26) the window that ends here, and whether it is a saved one, taken BEFORE the call: the ParaDiS UMATs
+        ! hand over to the next window inside LOP=2 (k_exchange + 1, written and inc_win reset); ours at the next LOP=1
+        kw = k_exchange; sw = .FALSE.
+        IF (due) sw = save_window()
+#ifdef DDM_PARADIS
+        ! (12/28) ParaDiS: LOP=2 writes this window's files when due (the same condition) and then waits for the DD
+        ! side's next cycle; the driver snapshots this window (resume/) while that wait goes on, and the last window of
+        ! a run never comes back from it.  So what belongs to the window is written BEFORE the call: moose_state.bin
+        ! (else resume/ held the one of the window saved before: have_exact = F on resume) and its moose_ss.csv row
+        ! (else the last window of a run, the resume point, had none).
+        wrote = due
+        IF (wrote .AND. sw) CALL dsm_save_own(eps_prev, kw)
+        IF (wrote .AND. kw .GT. kwin_ss) THEN
+            kwin_ss = kw
+            OPEN(94, FILE='moose_ss.csv', POSITION='append')
+            WRITE(94,'(i0,9(a,es17.9e3))') kw, ',', t1, ',', amp_new, (',', SUM(vol*sg_new(:,n))/SUM(vol), n = 1, 6), &
+                ',', SUM(vol)
+            CLOSE(94)
         END IF
+        CALL UEXTERNALDB(2, 0, tm, dtinc, 1, kinc)                 ! window end: the files the DD side reads
+#else
+        CALL UEXTERNALDB(2, 0, tm, dtinc, 1, kinc)                 ! window end: the files the DD side reads
+        wrote = due .AND. (written .OR. k_exchange .GT. kw)
+        IF (wrote .AND. sw) CALL dsm_save_own(eps_prev, kw)        ! (12/24) next to the UMAT's umat_state.bin
+#endif
         OPEN(95, FILE='ddm_std_moose.log', POSITION='append')
-        WRITE(95,'(i8,i7,i4,es16.8,es16.8,es16.8,es11.3,i8,i3,2f9.3,i8)') kinc, k_exchange, inc_win, t1, amp_new, &
+        WRITE(95,'(i8,i7,i4,es16.8,es16.8,es16.8,es11.3,i8,i3,2f9.3,i8)') kinc, kw, inc_win, t1, amp_new, &
             SUM(vol*sg_new(:,2))/SUM(vol), dmax, imax(1), imax(2), tw_m, dsm_wall() - tw0, COUNT(dead)
         CLOSE(95)
-        IF (written .AND. inc_win .GE. K_std .AND. k_exchange .GT. kwin_ss) THEN
-            kwin_ss = k_exchange
+        IF (wrote .AND. kw .GT. kwin_ss) THEN
+            kwin_ss = kw
             OPEN(94, FILE='moose_ss.csv', POSITION='append')
-            WRITE(94,'(i0,9(a,es17.9e3))') k_exchange, ',', t1, ',', amp_new, (',', SUM(vol*sg_new(:,n))/SUM(vol), n = 1, 6), &
+            WRITE(94,'(i0,9(a,es17.9e3))') kw, ',', t1, ',', amp_new, (',', SUM(vol*sg_new(:,n))/SUM(vol), n = 1, 6), &
                 ',', SUM(vol)
             CLOSE(94)
         END IF
@@ -446,15 +491,15 @@ SUBROUTINE dsm_moose(load, pairing)
 END SUBROUTINE dsm_moose
 
 ! (12/24) this program's element strains of a saved window, bit for bit (see the header): moose_state.bin
-SUBROUTINE dsm_save_own(eps)
+SUBROUTINE dsm_save_own(eps, kw)
     USE IFPORT
-    USE ddm_std, ONLY: k_exchange
     USE dsm_data, ONLY: ne
     IMPLICIT NONE
     DOUBLE PRECISION, INTENT(IN) :: eps(ne,6)
+    INTEGER, INTENT(IN) :: kw                          ! (12/26) the window saved (k_exchange may be the next one already)
     INTEGER :: ios
     OPEN(97, FILE='moose_state.tmp', FORM='unformatted', ACCESS='stream', STATUS='replace')
-    WRITE(97) k_exchange, ne
+    WRITE(97) kw, ne
     WRITE(97) eps
     CLOSE(97)
     ios = RENAME('moose_state.tmp', 'moose_state.bin')
