@@ -25,6 +25,13 @@ unset SLURM_NTASKS SLURM_NPROCS SLURM_NTASKS_PER_NODE SLURM_TASKS_PER_NODE \
 export MPI_LOCALNRANKS=1
 
 C=${SLURM_SUBMIT_DIR:-$(cd "$(dirname "$0")" && pwd)}
+# (12/29/2026) DD: opendis (기본) 또는 paradis. paradis 는 같은 문제를 ParaDiS(v3 static) DD 로, FE 는 SOLVER=std|moose
+#     DD=paradis SOLVER=moose N_STEP=150 sbatch -c 3 run.sh <태그>     (run_paradis.sh, README_DDM.md 5-5)
+case "${DD:-opendis}" in
+  opendis) ;;
+  paradis) exec bash "$C/run_paradis.sh" "$@" ;;
+  *) echo "DD 는 opendis 또는 paradis 입니다 (지금: $DD)"; exit 1 ;;
+esac
 # 무엇으로 돌릴지 (12/17/2026): SOLVER=exp (기본, ABAQUS Explicit + VUMAT) 또는 SOLVER=std (ABAQUS Standard + UMAT)
 # (12/23/2026) SOLVER=moose: Standard 와 같은 덱·같은 UMAT, 평형만 ABAQUS 대신 MOOSE (eig_fem_dis/moose/, README_DDM.md 5-2)
 case "${SOLVER:-exp}" in

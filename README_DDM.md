@@ -267,6 +267,27 @@ bash build_wrapper.sh                               # ddm_std_moose, _damage, _d
 
 아직 안 되는 것: MOOSE 여러 프로세스, 재료마다 E · ν 가 다른 덱, 덱이 C3D8R/C3D8 이 아니거나 `*Boundary` 가 대칭·고정·값 지정(진폭은 값 1)이 아닌 경우.
 
+
+## 5-5. DD 를 ParaDiS 로: `DD=paradis` (12/29, 예제 01)
+
+예제 01 은 같은 문제를 ParaDiS DD 로도 돌릴 수 있습니다. FE 는 OpenDiS 쪽과 같은 `SOLVER` 로 고릅니다(`std` = Abaqus/Standard, `moose` = MOOSE).
+
+```bash
+DD=paradis SOLVER=moose N_STEP=150 sbatch -c 3 run.sh <태그>                  # 또는 SOLVER=std
+RESUME=1 DD=paradis SOLVER=moose N_STEP=<새 끝 사이클> sbatch -c 3 run.sh <태그>   # 재개: resume/commit.txt 다음 사이클부터
+```
+
+- **같은 문제:** 이 예제의 덱(`ABAQUS/box.inp`)과 초기 구조(`frank_read_sources.data`)는 ParaDiS `cmp_frs` 케이스와 바이트까지 같습니다. 케이스를 만들 때마다 `cmp` 로 확인하고, 다르면 멈춥니다. 결합 설정도 이 예제와 같습니다(Cai a = 400 b, 4a 에서 자름, r_s = 6a, FE 응력 보간, 창당 K = 10 증분, ENHANCED hourglass, nlgeom NO).
+- **ParaDiS 쪽:** 우리 ParaDiS v3 static(MATLAB 드라이버 `DDM_Linux_v1_static` + ParaDiS + Standard UMAT)입니다. FE 가 moose 면 이 레포의 `ddm_std_moose.f90` 를 `-DDDM_PARADIS` 로 묶은 것을 씁니다. ParaDiS 트리와 케이스 스크립트는 이 레포 밖에 있습니다. `PARADIS_PLATFORM`(기본 `~/platform_1225`)에 `ParaDiS/`, `mk_paradis_case.sh`, `run_paradis_case.sh`, `run_paradis_resume.sh` 가 있어야 합니다.
+- **결과:** ParaDiS 케이스 폴더 `$PARADIS_PLATFORM/ParaDiS/tests/od01_<태그>_results` 에 쌓이고, `_run_<태그>` 는 그 폴더로 가는 링크입니다. `ss.csv` · `ss.png` 는 OpenDiS 쪽과 같은 열, 같은 추출기로 만듭니다.
+- **안 되는 것:** Explicit(`SOLVER=exp`)은 ParaDiS 쪽에 이 문제의 Explicit 케이스가 없어 안 됩니다. 예제 02–05 도 ParaDiS 케이스가 아직 없습니다.
+- **ABAQUS 칸의 마지막 프레임:** ParaDiS UMAT 은 마지막 증분에서 다음 사이클을 기다리다 잡과 함께 끝납니다. 그래서 odb 에 마지막 프레임(10 창마다 하나)이 없습니다. MOOSE 칸은 창마다 다 있습니다. `SOLVER=std` 를 재개하면 새 odb 가 재개 지점부터라 `ss.csv` 도 거기부터입니다.
+- **ParaDiS 의 한계:** 이 문제에서 ParaDiS 는 ε ≈ 0.32 %(사이클 ~150)에서 DD 시간 간격이 무너집니다(FE 와 무관). 그 뒤 구간은 비교에 쓰지 마세요.
+
+검증 (12/29, erate 1e7): 이 입구로 돌린 런을 같은 설정으로 바깥 플랫폼(`ddm_run.sh`)에서 돌린 런과 사이클별로 비교했습니다. 소성변형률(`properties/alleps`), FE 응력(`properties/total_stress`), MOOSE 창별 응력(`moose_ss.csv`)이 모든 행에서 같았습니다.
+- 20 사이클: MOOSE, ABAQUS 둘 다 같음.
+- MOOSE 를 20 사이클에서 재개해 30 까지: 무중단 런과 1–30 모두 같음.
+
 ---
 
 ## 6. 꼭 알아야 할 것
